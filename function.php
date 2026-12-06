@@ -44,6 +44,46 @@ function setFlash(string $type, string $message): void
     $_SESSION['flash'] = ['type' => $type, 'message' => $message];
 }
 
+function tanggal_id(int|string|null $timestamp = null, bool $withDay = true): string
+{
+    $ts = match (true) {
+        is_int($timestamp)    => $timestamp,
+        is_string($timestamp) => strtotime($timestamp) ?: time(),
+        default               => time(),
+    };
+
+    $hari = [
+        'Sunday'    => 'Minggu',
+        'Monday'    => 'Senin',
+        'Tuesday'   => 'Selasa',
+        'Wednesday' => 'Rabu',
+        'Thursday'  => 'Kamis',
+        'Friday'    => 'Jumat',
+        'Saturday'  => 'Sabtu',
+    ];
+
+    $bulan = [
+        'January'   => 'Januari',
+        'February'  => 'Februari',
+        'March'     => 'Maret',
+        'April'     => 'April',
+        'May'       => 'Mei',
+        'June'      => 'Juni',
+        'July'      => 'Juli',
+        'August'    => 'Agustus',
+        'September' => 'September',
+        'October'   => 'Oktober',
+        'November'  => 'November',
+        'December'  => 'Desember',
+    ];
+
+    $namaHari  = $hari[date('l', $ts)] ?? date('l', $ts);
+    $namaBulan = $bulan[date('F', $ts)] ?? date('F', $ts);
+    $tanggal   = date('d', $ts) . ' ' . $namaBulan . ' ' . date('Y', $ts);
+
+    return $withDay ? ($namaHari . ', ' . $tanggal) : $tanggal;
+}
+
 function getFlash(): ?array
 {
     if (empty($_SESSION['flash'])) {

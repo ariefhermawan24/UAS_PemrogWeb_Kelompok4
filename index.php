@@ -105,7 +105,7 @@ $initials    = initialsFromName($userName);
             <div class="topbar-right">
                 <span class="info-chip date-chip">
                     <i class="fa-regular fa-calendar"></i>
-                    <?= date('d M Y') ?>
+                    <?= e(tanggal_id()) ?>
                 </span>
 
                 <div class="account-menu">
