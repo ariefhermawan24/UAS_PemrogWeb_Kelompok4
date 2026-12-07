@@ -50,6 +50,12 @@ $initials    = initialsFromName($userName);
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <link rel="stylesheet" href="assets/css/style.css">
+
+    <script>
+        if (localStorage.getItem('app-theme') === 'light') {
+            document.documentElement.setAttribute('data-theme', 'light');
+        }
+    </script>
 </head>
 
 <body>
@@ -103,6 +109,9 @@ $initials    = initialsFromName($userName);
             </div>
 
             <div class="topbar-right">
+                <button type="button" id="themeToggle" class="info-chip" aria-label="Ganti Tema" title="Ganti Tema">
+                    <i class="fa-solid fa-sun" id="themeIcon"></i>
+                </button>
                 <span class="info-chip date-chip">
                     <i class="fa-regular fa-calendar"></i>
                     <?= e(tanggal_id()) ?>

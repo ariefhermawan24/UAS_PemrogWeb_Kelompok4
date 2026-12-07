@@ -1,20 +1,123 @@
 <?php
-// Ambil data sesuai role (Admin lihat semua, Sales lihat miliknya)
+/**
+ * @var mysqli $conn
+ * @var string $userRole
+ * @var array<string, mixed> $dbUser
+ * @var array<string, mixed> $efisiensi
+ * @var int $targetPct
+ */
+
 $isAdm = isAdmin($userRole);
 $uid   = (int) $dbUser['id'];
 
-// 1. KPI Summary
-$whereLead  = $isAdm ? '' : "WHERE sales_id = {$uid}";
-$whereWon   = $isAdm ? "WHERE stage = 'Won'" : "WHERE stage = 'Won' AND sales_id = {$uid}";
-$whereAct   = $isAdm ? "WHERE stage IN ('New','Contacted','Qualified')" : "WHERE stage IN ('New','Contacted','Qualified') AND sales_id = {$uid}";
-$whereSup   = $isAdm ? "WHERE status = 'Active Supplier'" : "WHERE status = 'Active Supplier' AND assigned_sales_id = {$uid}";
+$ringkasanEfisiensi = $efisiensi ?? getRingkasanEfisiensi($conn, $dbUser);
+$capaianPct         = $targetPct ?? (int) ($ringkasanEfisiensi['persen'] ?? 0);
 
-$wonRow = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS cnt, COALESCE(SUM(estimated_saving),0) AS saving, COALESCE(SUM(offered_price * qty),0) AS po_val FROM leads {$whereWon}"));
-$actRow = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS cnt, COALESCE(SUM(offered_price * qty),0) AS po_val FROM leads {$whereAct}"));
-$supRow = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM contacts {$whereSup}"));
-$prdRow = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS cnt, SUM(CASE WHEN stock_qty < 400 THEN 1 ELSE 0 END) AS low_cnt FROM products"));
+$wonRow = ['cnt' => 0, 'saving' => 0.0, 'po_val' => 0.0];
+$actRow = ['cnt' => 0, 'po_val' => 0.0];
+$supRow = ['cnt' => 0];
+$prdRow = ['cnt' => 0, 'low_cnt' => 0];
 
-// 2. Data Breakdown per Stage
+if ($isAdm) {
+    $resWon = mysqli_query(
+        $conn,
+        "SELECT COUNT(*) AS cnt,
+                COALESCE(SUM(estimated_saving), 0) AS saving,
+                COALESCE(SUM(offered_price * qty), 0) AS po_val
+         FROM leads
+         WHERE stage = 'Won'"
+    );
+    if ($resWon) {
+        $wonRow = mysqli_fetch_assoc($resWon) ?: $wonRow;
+        mysqli_free_result($resWon);
+    }
+
+    $resAct = mysqli_query(
+        $conn,
+        "SELECT COUNT(*) AS cnt,
+                COALESCE(SUM(offered_price * qty), 0) AS po_val
+         FROM leads
+         WHERE stage IN ('New', 'Contacted', 'Qualified')"
+    );
+    if ($resAct) {
+        $actRow = mysqli_fetch_assoc($resAct) ?: $actRow;
+        mysqli_free_result($resAct);
+    }
+
+    $resSup = mysqli_query(
+        $conn,
+        "SELECT COUNT(*) AS cnt
+         FROM contacts
+         WHERE status = 'Active Supplier'"
+    );
+    if ($resSup) {
+        $supRow = mysqli_fetch_assoc($resSup) ?: $supRow;
+        mysqli_free_result($resSup);
+    }
+} else {
+    $stmtWon = mysqli_prepare(
+        $conn,
+        "SELECT COUNT(*) AS cnt,
+                COALESCE(SUM(estimated_saving), 0) AS saving,
+                COALESCE(SUM(offered_price * qty), 0) AS po_val
+         FROM leads
+         WHERE stage = 'Won' AND sales_id = ?"
+    );
+    if ($stmtWon) {
+        mysqli_stmt_bind_param($stmtWon, 'i', $uid);
+        mysqli_stmt_execute($stmtWon);
+        $resWon = mysqli_stmt_get_result($stmtWon);
+        if ($resWon) {
+            $wonRow = mysqli_fetch_assoc($resWon) ?: $wonRow;
+        }
+        mysqli_stmt_close($stmtWon);
+    }
+
+    $stmtAct = mysqli_prepare(
+        $conn,
+        "SELECT COUNT(*) AS cnt,
+                COALESCE(SUM(offered_price * qty), 0) AS po_val
+         FROM leads
+         WHERE stage IN ('New', 'Contacted', 'Qualified') AND sales_id = ?"
+    );
+    if ($stmtAct) {
+        mysqli_stmt_bind_param($stmtAct, 'i', $uid);
+        mysqli_stmt_execute($stmtAct);
+        $resAct = mysqli_stmt_get_result($stmtAct);
+        if ($resAct) {
+            $actRow = mysqli_fetch_assoc($resAct) ?: $actRow;
+        }
+        mysqli_stmt_close($stmtAct);
+    }
+
+    $stmtSup = mysqli_prepare(
+        $conn,
+        "SELECT COUNT(*) AS cnt
+         FROM contacts
+         WHERE status = 'Active Supplier' AND assigned_sales_id = ?"
+    );
+    if ($stmtSup) {
+        mysqli_stmt_bind_param($stmtSup, 'i', $uid);
+        mysqli_stmt_execute($stmtSup);
+        $resSup = mysqli_stmt_get_result($stmtSup);
+        if ($resSup) {
+            $supRow = mysqli_fetch_assoc($resSup) ?: $supRow;
+        }
+        mysqli_stmt_close($stmtSup);
+    }
+}
+
+$resPrd = mysqli_query(
+    $conn,
+    "SELECT COUNT(*) AS cnt,
+            COALESCE(SUM(CASE WHEN stock_qty < 400 THEN 1 ELSE 0 END), 0) AS low_cnt
+     FROM products"
+);
+if ($resPrd) {
+    $prdRow = mysqli_fetch_assoc($resPrd) ?: $prdRow;
+    mysqli_free_result($resPrd);
+}
+
 $stages = [
     'New'       => ['label' => 'Baru Masuk (New)', 'color' => '#94a3b8'],
     'Contacted' => ['label' => 'Sudah Dihubungi (Contacted)', 'color' => '#38bdf8'],
@@ -23,26 +126,115 @@ $stages = [
     'Lost'      => ['label' => 'Batal (Lost)', 'color' => '#ef5350'],
 ];
 
-$stageStats = [];
+$stageStats      = [];
 $totalLeadsCount = 0;
-$resStages = mysqli_query($conn, "SELECT stage, COUNT(*) AS cnt, COALESCE(SUM(offered_price * qty),0) AS total_val FROM leads {$whereLead} GROUP BY stage");
-while ($r = mysqli_fetch_assoc($resStages)) {
-    $stageStats[$r['stage']] = $r;
-    $totalLeadsCount += (int) $r['cnt'];
+
+if ($isAdm) {
+    $resStages = mysqli_query(
+        $conn,
+        "SELECT stage,
+                COUNT(*) AS cnt,
+                COALESCE(SUM(offered_price * qty), 0) AS total_val
+         FROM leads
+         GROUP BY stage"
+    );
+    if ($resStages) {
+        while ($r = mysqli_fetch_assoc($resStages)) {
+            $stageStats[$r['stage']] = $r;
+            $totalLeadsCount += (int) $r['cnt'];
+        }
+        mysqli_free_result($resStages);
+    }
+} else {
+    $stmtStages = mysqli_prepare(
+        $conn,
+        "SELECT stage,
+                COUNT(*) AS cnt,
+                COALESCE(SUM(offered_price * qty), 0) AS total_val
+         FROM leads
+         WHERE sales_id = ?
+         GROUP BY stage"
+    );
+    if ($stmtStages) {
+        mysqli_stmt_bind_param($stmtStages, 'i', $uid);
+        mysqli_stmt_execute($stmtStages);
+        $resStages = mysqli_stmt_get_result($stmtStages);
+        if ($resStages) {
+            while ($r = mysqli_fetch_assoc($resStages)) {
+                $stageStats[$r['stage']] = $r;
+                $totalLeadsCount += (int) $r['cnt'];
+            }
+        }
+        mysqli_stmt_close($stmtStages);
+    }
 }
 
-// 3. Log Follow-up Terbaru
-$sqlFu = "SELECT f.*, l.title AS lead_title, c.company_name, u.full_name AS pic_name
-          FROM follow_ups f
-          JOIN leads l ON f.lead_id = l.id
-          JOIN contacts c ON l.contact_id = c.id
-          JOIN users u ON f.user_id = u.id
-          " . ($isAdm ? '' : "WHERE f.user_id = {$uid} OR l.sales_id = {$uid}") . "
-          ORDER BY f.followup_date DESC LIMIT 4";
-$resFu = mysqli_query($conn, $sqlFu);
+$fuRows = [];
+if ($isAdm) {
+    $resFu = mysqli_query(
+        $conn,
+        "SELECT f.*, l.title AS lead_title, c.company_name, u.full_name AS pic_name
+         FROM follow_ups f
+         JOIN leads l ON f.lead_id = l.id
+         JOIN contacts c ON l.contact_id = c.id
+         JOIN users u ON f.user_id = u.id
+         ORDER BY f.followup_date DESC, f.id DESC
+         LIMIT 4"
+    );
+    if ($resFu) {
+        while ($fu = mysqli_fetch_assoc($resFu)) {
+            $fuRows[] = $fu;
+        }
+        mysqli_free_result($resFu);
+    }
+} else {
+    $stmtFu = mysqli_prepare(
+        $conn,
+        "SELECT f.*, l.title AS lead_title, c.company_name, u.full_name AS pic_name
+         FROM follow_ups f
+         JOIN leads l ON f.lead_id = l.id
+         JOIN contacts c ON l.contact_id = c.id
+         JOIN users u ON f.user_id = u.id
+         WHERE f.user_id = ? OR l.sales_id = ?
+         ORDER BY f.followup_date DESC, f.id DESC
+         LIMIT 4"
+    );
+    if ($stmtFu) {
+        mysqli_stmt_bind_param($stmtFu, 'ii', $uid, $uid);
+        mysqli_stmt_execute($stmtFu);
+        $resFu = mysqli_stmt_get_result($stmtFu);
+        if ($resFu) {
+            while ($fu = mysqli_fetch_assoc($resFu)) {
+                $fuRows[] = $fu;
+            }
+        }
+        mysqli_stmt_close($stmtFu);
+    }
+}
+
+$salesBreakdown = [];
+if ($isAdm) {
+    $resSales = mysqli_query(
+        $conn,
+        "SELECT u.id,
+                u.full_name,
+                u.monthly_target,
+                COALESCE(SUM(CASE WHEN l.stage = 'Won' THEN l.estimated_saving ELSE 0 END), 0) AS realisasi
+         FROM users u
+         LEFT JOIN leads l ON l.sales_id = u.id
+         WHERE u.role = 'Sales' AND u.is_active = 1
+         GROUP BY u.id, u.full_name, u.monthly_target
+         ORDER BY u.full_name ASC"
+    );
+    if ($resSales) {
+        while ($s = mysqli_fetch_assoc($resSales)) {
+            $salesBreakdown[] = $s;
+        }
+        mysqli_free_result($resSales);
+    }
+}
 ?>
 
-<!-- Card Progress Target Efisiensi -->
 <div class="surface-card" style="margin-bottom: 20px;">
     <div class="card-head" style="margin-bottom: 12px;">
         <div>
@@ -54,7 +246,7 @@ $resFu = mysqli_query($conn, $sqlFu);
             </div>
         </div>
         <div style="text-align: right;">
-            <span style="font-size: 22px; font-weight: 700; color: var(--accent-primary-text);"><?= $targetPct ?>%</span>
+            <span style="font-size: 22px; font-weight: 700; color: var(--accent-primary-text);"><?= $capaianPct ?>%</span>
             <?php if ($isAdm): ?>
                 <div style="margin-top: 4px;">
                     <a href="index.php?page=target_tim" class="btn-ghost-sm">
@@ -66,25 +258,18 @@ $resFu = mysqli_query($conn, $sqlFu);
     </div>
 
     <div class="progress-track" style="height: 8px; margin-bottom: 10px;">
-        <div class="progress-fill" style="width: <?= $targetPct ?>%;"></div>
+        <div class="progress-fill" style="width: <?= $capaianPct ?>%;"></div>
     </div>
 
     <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12.5px; color: var(--text-muted);">
-        <span>Realisasi Hemat: <strong class="mono" style="color: var(--accent-primary-text);"><?= formatRupiah($efisiensi['realisasi']) ?></strong></span>
-        <span>Target Bulanan: <strong class="mono" style="color: var(--text-main);"><?= formatRupiah($efisiensi['target']) ?></strong></span>
+        <span>Realisasi Hemat: <strong class="mono" style="color: var(--accent-primary-text);"><?= formatRupiah($ringkasanEfisiensi['realisasi']) ?></strong></span>
+        <span>Target Bulanan: <strong class="mono" style="color: var(--text-main);"><?= formatRupiah($ringkasanEfisiensi['target']) ?></strong></span>
     </div>
 
-    <?php if ($isAdm): ?>
-        <?php
-        $resSales = mysqli_query($conn, "SELECT u.id, u.full_name, u.monthly_target, COALESCE(SUM(l.estimated_saving),0) AS realisasi
-                                         FROM users u
-                                         LEFT JOIN leads l ON l.sales_id = u.id AND l.stage = 'Won'
-                                         WHERE u.role = 'Sales' AND u.is_active = 1
-                                         GROUP BY u.id");
-        ?>
+    <?php if ($isAdm && $salesBreakdown !== []): ?>
         <div class="form-grid-2" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-color);">
-            <?php while ($s = mysqli_fetch_assoc($resSales)): ?>
-                <?php $sPct = hitungPersenTarget((float)$s['realisasi'], (float)$s['monthly_target']); ?>
+            <?php foreach ($salesBreakdown as $s): ?>
+                <?php $sPct = hitungPersenTarget((float) $s['realisasi'], (float) $s['monthly_target']); ?>
                 <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
                     <div style="display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 6px;">
                         <strong><?= e($s['full_name']) ?></strong>
@@ -98,12 +283,11 @@ $resFu = mysqli_query($conn, $sqlFu);
                         <span>Target: <?= formatSingkatRupiah($s['monthly_target']) ?></span>
                     </div>
                 </div>
-            <?php endwhile; ?>
+            <?php endforeach; ?>
         </div>
     <?php endif; ?>
 </div>
 
-<!-- 4 KPI Cards -->
 <div class="kpi-grid">
     <div class="kpi-card">
         <div class="kpi-top">
@@ -142,7 +326,6 @@ $resFu = mysqli_query($conn, $sqlFu);
     </div>
 </div>
 
-<!-- Breakdown Alur Negosiasi & Log Follow-up -->
 <div class="module-grid-2" style="grid-template-columns: 1.2fr 1fr;">
     <div class="surface-card">
         <div class="card-head">
@@ -158,18 +341,18 @@ $resFu = mysqli_query($conn, $sqlFu);
                 <?php
                 $cnt = (int) ($stageStats[$key]['cnt'] ?? 0);
                 $val = (float) ($stageStats[$key]['total_val'] ?? 0);
-                $pct = $totalLeadsCount > 0 ? round(($cnt / $totalLeadsCount) * 100) : 0;
+                $pct = $totalLeadsCount > 0 ? (int) round(($cnt / $totalLeadsCount) * 100) : 0;
                 ?>
                 <div>
                     <div style="display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 5px;">
                         <span>
-                            <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: <?= $meta['color'] ?>; margin-right: 6px;"></span>
+                            <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: <?= e($meta['color']) ?>; margin-right: 6px;"></span>
                             <?= e($meta['label']) ?> <strong>(<?= $cnt ?>)</strong>
                         </span>
                         <span class="mono" style="color: var(--text-muted);"><?= formatRupiah($val) ?></span>
                     </div>
                     <div class="progress-track">
-                        <div class="progress-fill" style="width: <?= $pct ?>%; background-color: <?= $meta['color'] ?>;"></div>
+                        <div class="progress-fill" style="width: <?= $pct ?>%; background-color: <?= e($meta['color']) ?>;"></div>
                     </div>
                 </div>
             <?php endforeach; ?>
@@ -186,8 +369,8 @@ $resFu = mysqli_query($conn, $sqlFu);
         </div>
 
         <div class="timeline-list">
-            <?php if (mysqli_num_rows($resFu) > 0): ?>
-                <?php while ($fu = mysqli_fetch_assoc($resFu)): ?>
+            <?php if ($fuRows !== []): ?>
+                <?php foreach ($fuRows as $fu): ?>
                     <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
                         <div style="display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px;">
                             <strong style="font-size: 13px;"><?= e($fu['company_name']) ?></strong>
@@ -196,11 +379,11 @@ $resFu = mysqli_query($conn, $sqlFu);
                         <div style="font-size: 11.5px; color: var(--accent-primary-text); margin-bottom: 6px;"><?= e($fu['lead_title']) ?></div>
                         <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;"><?= e($fu['summary']) ?></p>
                         <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--border-color); padding-top: 6px;">
-                            <span><i class="fa-regular fa-clock"></i> <?= tanggal_id($fu['followup_date'], false) ?></span>
+                            <span><i class="fa-regular fa-clock"></i> <?= e(tanggal_id($fu['followup_date'] ?? null, false)) ?></span>
                             <span>PIC: <?= e($fu['pic_name']) ?></span>
                         </div>
                     </div>
-                <?php endwhile; ?>
+                <?php endforeach; ?>
             <?php else: ?>
                 <p style="font-size: 12.5px; color: var(--text-muted); text-align: center; padding: 20px 0;">Belum ada catatan follow-up.</p>
             <?php endif; ?>
