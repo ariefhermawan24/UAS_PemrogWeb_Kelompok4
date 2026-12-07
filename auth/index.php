@@ -66,7 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="../assets/css/style.css">
+    <link rel="stylesheet" href="../assets/css/style.css?v=2">
 </head>
 
 <body class="auth-body">
@@ -95,8 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         placeholder="nama@assalam.co.id"
                         value="<?= e($emailInput) ?>"
                         required
-                        autofocus
-                    >
+                        autofocus>
                 </div>
             </div>
 
@@ -110,8 +109,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         name="password"
                         class="form-control"
                         placeholder="Masukkan password"
-                        required
-                    >
+                        required>
                 </div>
             </div>
 

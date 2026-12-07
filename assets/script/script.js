@@ -4,7 +4,34 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggleBtn = document.getElementById('menuToggle');
   const profileBtn = document.getElementById('profileTrigger');
   const dropdown = document.getElementById('accountDropdown');
+  const themeToggle = document.getElementById('themeToggle');
+  const themeIcon = document.getElementById('themeIcon');
+  const htmlEl = document.documentElement;
 
+  // --- 1. PENGATURAN TEMA (DARK / LIGHT) ---
+  const applyTheme = (theme) => {
+    if (theme === 'light') {
+      htmlEl.setAttribute('data-theme', 'light');
+      if (themeIcon) themeIcon.className = 'fa-solid fa-moon';
+    } else {
+      htmlEl.removeAttribute('data-theme');
+      if (themeIcon) themeIcon.className = 'fa-solid fa-sun';
+    }
+    localStorage.setItem('app-theme', theme);
+  };
+
+  // Sinkronkan ikon saat halaman selesai dimuat
+  const savedTheme = localStorage.getItem('app-theme') || 'dark';
+  applyTheme(savedTheme);
+
+  if (themeToggle) {
+    themeToggle.addEventListener('click', () => {
+      const currentTheme = htmlEl.getAttribute('data-theme');
+      applyTheme(currentTheme === 'light' ? 'dark' : 'light');
+    });
+  }
+
+  // --- 2. SIDEBAR ---
   if (sidebar && backdrop && toggleBtn) {
     const setSidebarState = (isOpen) => {
       sidebar.classList.toggle('open', isOpen);
@@ -26,6 +53,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // --- 3. ACCOUNT DROPDOWN ---
   if (profileBtn && dropdown) {
     profileBtn.addEventListener('click', (e) => {
       e.stopPropagation();
