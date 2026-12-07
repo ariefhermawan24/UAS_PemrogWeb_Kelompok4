@@ -3,27 +3,26 @@
  * @var mysqli $conn
  * @var string $userRole
  * @var array<string, mixed> $dbUser
- * @var array<string, mixed> $efisiensi
+ * @var array<string, mixed> $pendapatan
  * @var int $targetPct
  */
 
 $isAdm = isAdmin($userRole);
 $uid   = (int) $dbUser['id'];
 
-$ringkasanEfisiensi = $efisiensi ?? getRingkasanEfisiensi($conn, $dbUser);
-$capaianPct         = $targetPct ?? (int) ($ringkasanEfisiensi['persen'] ?? 0);
+$ringkasanPendapatan = $pendapatan ?? getRingkasanPendapatan($conn, $dbUser);
+$capaianPct          = $targetPct ?? (int) ($ringkasanPendapatan['persen'] ?? 0);
 
-$wonRow = ['cnt' => 0, 'saving' => 0.0, 'po_val' => 0.0];
-$actRow = ['cnt' => 0, 'po_val' => 0.0];
-$supRow = ['cnt' => 0];
+$wonRow = ['cnt' => 0, 'revenue' => 0.0];
+$actRow = ['cnt' => 0, 'order_val' => 0.0];
+$cusRow = ['cnt' => 0];
 $prdRow = ['cnt' => 0, 'low_cnt' => 0];
 
 if ($isAdm) {
     $resWon = mysqli_query(
         $conn,
         "SELECT COUNT(*) AS cnt,
-                COALESCE(SUM(estimated_saving), 0) AS saving,
-                COALESCE(SUM(offered_price * qty), 0) AS po_val
+                COALESCE(SUM(offered_price * qty), 0) AS revenue
          FROM leads
          WHERE stage = 'Won'"
     );
@@ -35,7 +34,7 @@ if ($isAdm) {
     $resAct = mysqli_query(
         $conn,
         "SELECT COUNT(*) AS cnt,
-                COALESCE(SUM(offered_price * qty), 0) AS po_val
+                COALESCE(SUM(offered_price * qty), 0) AS order_val
          FROM leads
          WHERE stage IN ('New', 'Contacted', 'Qualified')"
     );
@@ -44,22 +43,21 @@ if ($isAdm) {
         mysqli_free_result($resAct);
     }
 
-    $resSup = mysqli_query(
+    $resCus = mysqli_query(
         $conn,
         "SELECT COUNT(*) AS cnt
          FROM contacts
-         WHERE status = 'Active Supplier'"
+         WHERE status = 'Active Customer'"
     );
-    if ($resSup) {
-        $supRow = mysqli_fetch_assoc($resSup) ?: $supRow;
-        mysqli_free_result($resSup);
+    if ($resCus) {
+        $cusRow = mysqli_fetch_assoc($resCus) ?: $cusRow;
+        mysqli_free_result($resCus);
     }
 } else {
     $stmtWon = mysqli_prepare(
         $conn,
         "SELECT COUNT(*) AS cnt,
-                COALESCE(SUM(estimated_saving), 0) AS saving,
-                COALESCE(SUM(offered_price * qty), 0) AS po_val
+                COALESCE(SUM(offered_price * qty), 0) AS revenue
          FROM leads
          WHERE stage = 'Won' AND sales_id = ?"
     );
@@ -76,7 +74,7 @@ if ($isAdm) {
     $stmtAct = mysqli_prepare(
         $conn,
         "SELECT COUNT(*) AS cnt,
-                COALESCE(SUM(offered_price * qty), 0) AS po_val
+                COALESCE(SUM(offered_price * qty), 0) AS order_val
          FROM leads
          WHERE stage IN ('New', 'Contacted', 'Qualified') AND sales_id = ?"
     );
@@ -90,20 +88,20 @@ if ($isAdm) {
         mysqli_stmt_close($stmtAct);
     }
 
-    $stmtSup = mysqli_prepare(
+    $stmtCus = mysqli_prepare(
         $conn,
         "SELECT COUNT(*) AS cnt
          FROM contacts
-         WHERE status = 'Active Supplier' AND assigned_sales_id = ?"
+         WHERE status = 'Active Customer' AND assigned_sales_id = ?"
     );
-    if ($stmtSup) {
-        mysqli_stmt_bind_param($stmtSup, 'i', $uid);
-        mysqli_stmt_execute($stmtSup);
-        $resSup = mysqli_stmt_get_result($stmtSup);
-        if ($resSup) {
-            $supRow = mysqli_fetch_assoc($resSup) ?: $supRow;
+    if ($stmtCus) {
+        mysqli_stmt_bind_param($stmtCus, 'i', $uid);
+        mysqli_stmt_execute($stmtCus);
+        $resCus = mysqli_stmt_get_result($stmtCus);
+        if ($resCus) {
+            $cusRow = mysqli_fetch_assoc($resCus) ?: $cusRow;
         }
-        mysqli_stmt_close($stmtSup);
+        mysqli_stmt_close($stmtCus);
     }
 }
 
@@ -119,11 +117,11 @@ if ($resPrd) {
 }
 
 $stages = [
-    'New'       => ['label' => 'Baru Masuk (New)', 'color' => '#94a3b8'],
+    'New'       => ['label' => 'Order Baru (New)', 'color' => '#94a3b8'],
     'Contacted' => ['label' => 'Sudah Dihubungi (Contacted)', 'color' => '#38bdf8'],
-    'Qualified' => ['label' => 'Nego Harga (Qualified)', 'color' => '#fbbf24'],
-    'Won'       => ['label' => 'Deal Kontrak (Won)', 'color' => '#4ade80'],
-    'Lost'      => ['label' => 'Batal (Lost)', 'color' => '#ef5350'],
+    'Qualified' => ['label' => 'Nego Penawaran (Qualified)', 'color' => '#fbbf24'],
+    'Won'       => ['label' => 'Order Deal (Won)', 'color' => '#4ade80'],
+    'Lost'      => ['label' => 'Batal / Tidak Deal (Lost)', 'color' => '#ef5350'],
 ];
 
 $stageStats      = [];
@@ -219,7 +217,7 @@ if ($isAdm) {
         "SELECT u.id,
                 u.full_name,
                 u.monthly_target,
-                COALESCE(SUM(CASE WHEN l.stage = 'Won' THEN l.estimated_saving ELSE 0 END), 0) AS realisasi
+                COALESCE(SUM(CASE WHEN l.stage = 'Won' THEN l.offered_price * l.qty ELSE 0 END), 0) AS realisasi
          FROM users u
          LEFT JOIN leads l ON l.sales_id = u.id
          WHERE u.role = 'Sales' AND u.is_active = 1
@@ -239,10 +237,10 @@ if ($isAdm) {
     <div class="card-head" style="margin-bottom: 12px;">
         <div>
             <div class="card-title">
-                <?= $isAdm ? 'Capaian Efisiensi Harga Beli Divisi Trading' : 'Target Efisiensi Harga Beli Bulanan Saya' ?>
+                <?= $isAdm ? 'Capaian Pendapatan Warung &amp; Instansi' : 'Target Pendapatan Bulanan Saya' ?>
             </div>
             <div class="card-subtitle">
-                <?= $isAdm ? 'Akumulasi penghematan dari seluruh kontrak supplier berstatus Won' : 'Selisih hemat (Harga Patokan − Harga Deal) × Qty' ?>
+                <?= $isAdm ? 'Akumulasi nilai order berstatus Won dari warung dan instansi' : 'Akumulasi nilai order deal (Harga Penawaran × Qty)' ?>
             </div>
         </div>
         <div style="text-align: right;">
@@ -262,8 +260,8 @@ if ($isAdm) {
     </div>
 
     <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12.5px; color: var(--text-muted);">
-        <span>Realisasi Hemat: <strong class="mono" style="color: var(--accent-primary-text);"><?= formatRupiah($ringkasanEfisiensi['realisasi']) ?></strong></span>
-        <span>Target Bulanan: <strong class="mono" style="color: var(--text-main);"><?= formatRupiah($ringkasanEfisiensi['target']) ?></strong></span>
+        <span>Realisasi Pendapatan: <strong class="mono" style="color: var(--accent-primary-text);"><?= formatRupiah($ringkasanPendapatan['realisasi']) ?></strong></span>
+        <span>Target Bulanan: <strong class="mono" style="color: var(--text-main);"><?= formatRupiah($ringkasanPendapatan['target']) ?></strong></span>
     </div>
 
     <?php if ($isAdm && $salesBreakdown !== []): ?>
@@ -279,7 +277,7 @@ if ($isAdm) {
                         <div class="progress-fill" style="width: <?= $sPct ?>%;"></div>
                     </div>
                     <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted);" class="mono">
-                        <span>Hemat: <?= formatSingkatRupiah($s['realisasi']) ?></span>
+                        <span>Pendapatan: <?= formatSingkatRupiah($s['realisasi']) ?></span>
                         <span>Target: <?= formatSingkatRupiah($s['monthly_target']) ?></span>
                     </div>
                 </div>
@@ -291,34 +289,34 @@ if ($isAdm) {
 <div class="kpi-grid">
     <div class="kpi-card">
         <div class="kpi-top">
-            <span>Deal Kontrak Supplier</span>
+            <span>Order Deal (Won)</span>
             <div class="kpi-icon"><i class="fa-solid fa-handshake"></i></div>
         </div>
-        <div class="kpi-val"><?= (int) $wonRow['cnt'] ?> Kontrak</div>
-        <div class="kpi-sub">Hemat <strong style="color: var(--accent-primary-text);">+<?= formatSingkatRupiah($wonRow['saving']) ?></strong> (PO <?= formatSingkatRupiah($wonRow['po_val']) ?>)</div>
+        <div class="kpi-val"><?= (int) $wonRow['cnt'] ?> Order</div>
+        <div class="kpi-sub">Pendapatan <strong style="color: var(--accent-primary-text);"><?= formatSingkatRupiah($wonRow['revenue']) ?></strong></div>
     </div>
 
     <div class="kpi-card">
         <div class="kpi-top">
-            <span>Negosiasi Berjalan</span>
+            <span>Penawaran Berjalan</span>
             <div class="kpi-icon amber"><i class="fa-solid fa-tags"></i></div>
         </div>
         <div class="kpi-val"><?= (int) $actRow['cnt'] ?> Penawaran</div>
-        <div class="kpi-sub">Estimasi PO <strong style="color: #fbbf24;"><?= formatSingkatRupiah($actRow['po_val']) ?></strong></div>
+        <div class="kpi-sub">Potensi order <strong style="color: var(--accent-secondary-text);"><?= formatSingkatRupiah($actRow['order_val']) ?></strong></div>
     </div>
 
     <div class="kpi-card">
         <div class="kpi-top">
-            <span>Mitra Supplier Aktif</span>
-            <div class="kpi-icon"><i class="fa-solid fa-truck-field"></i></div>
+            <span>Customer Aktif</span>
+            <div class="kpi-icon"><i class="fa-solid fa-store"></i></div>
         </div>
-        <div class="kpi-val"><?= (int) $supRow['cnt'] ?> Mitra</div>
-        <div class="kpi-sub">Pemasok terverifikasi kontrak</div>
+        <div class="kpi-val"><?= (int) $cusRow['cnt'] ?> Customer</div>
+        <div class="kpi-sub">Warung &amp; instansi terdaftar</div>
     </div>
 
     <div class="kpi-card">
         <div class="kpi-top">
-            <span>Komoditas Sourcing</span>
+            <span>Katalog Barang</span>
             <div class="kpi-icon amber"><i class="fa-solid fa-boxes-stacked"></i></div>
         </div>
         <div class="kpi-val"><?= (int) $prdRow['cnt'] ?> Item</div>
@@ -326,12 +324,12 @@ if ($isAdm) {
     </div>
 </div>
 
-<div class="module-grid-2" style="grid-template-columns: 1.2fr 1fr;">
+<div class="dashboard-split">
     <div class="surface-card">
         <div class="card-head">
             <div>
-                <div class="card-title">Distribusi Alur Negosiasi</div>
-                <div class="card-subtitle">Progres penawaran supplier per tahapan</div>
+                <div class="card-title">Distribusi Alur Penawaran</div>
+                <div class="card-subtitle">Progres penawaran warung &amp; instansi per tahap</div>
             </div>
             <a href="index.php?page=leads" class="btn-ghost-sm">Lihat Board</a>
         </div>
@@ -363,7 +361,7 @@ if ($isAdm) {
         <div class="card-head">
             <div>
                 <div class="card-title">Log Follow-up Terbaru</div>
-                <div class="card-subtitle">Catatan negosiasi terkini</div>
+                <div class="card-subtitle">Catatan kunjungan &amp; penawaran terkini</div>
             </div>
             <a href="index.php?page=followup" class="btn-ghost-sm">Semua Log</a>
         </div>

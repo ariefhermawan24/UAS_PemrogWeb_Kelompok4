@@ -1,461 +1,487 @@
 <?php
-// ==================== LOGIC BACKEND ====================
+/**
+ * @var mysqli $conn
+ * @var string $userRole
+ * @var array<string, mixed> $dbUser
+ */
+
 $isAdm = isAdmin($userRole);
-$uid   = (int) ($dbUser['id'] ?? 0);
+$uid   = (int) $dbUser['id'];
 
-$statusLabels = [
-    'Prospect'        => 'Calon Supplier (Prospect)',
-    'Active Supplier' => 'Supplier Aktif (Active Supplier)',
-    'Inactive'        => 'Nonaktif (Inactive)',
-];
+$allowedStatuses = ['Prospect', 'Active Customer', 'Inactive'];
 
-// Daftar Sales aktif untuk dropdown PIC (khusus Admin)
-$salesUsers = [];
-if ($isAdm) {
-    $resSales = mysqli_query(
-        $conn,
-        "SELECT id, full_name FROM users WHERE role = 'Sales' AND is_active = 1 ORDER BY full_name ASC"
-    );
-    while ($u = mysqli_fetch_assoc($resSales)) {
-        $salesUsers[] = $u;
+$salesList = [];
+$resSales = mysqli_query(
+    $conn,
+    "SELECT id, full_name FROM users WHERE role = 'Sales' AND is_active = 1 ORDER BY full_name ASC"
+);
+if ($resSales) {
+    while ($row = mysqli_fetch_assoc($resSales)) {
+        $row['id'] = (int) $row['id'];
+        $salesList[] = $row;
     }
+    mysqli_free_result($resSales);
 }
 
-// Proses Aksi POST (Tambah, Edit, Hapus)
+$validSalesIds = array_column($salesList, 'id');
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $action = $_POST['action'] ?? '';
+    $act = $_POST['action'] ?? '';
 
-    if ($action === 'save') {
+    if ($act === 'create' || $act === 'update') {
         $id            = (int) ($_POST['id'] ?? 0);
-        $companyName   = trim($_POST['company_name'] ?? '');
-        $contactPerson = trim($_POST['contact_person'] ?? '');
-        $phone         = trim($_POST['phone'] ?? '');
-        $email         = trim($_POST['email'] ?? '');
-        $city          = trim($_POST['city'] ?? '');
-        $address       = trim($_POST['address'] ?? '');
-        $status        = $_POST['status'] ?? 'Prospect';
-        $notes         = trim($_POST['notes'] ?? '');
+        $customerCode  = strtoupper(trim((string) ($_POST['customer_code'] ?? '')));
+        $companyName   = trim((string) ($_POST['company_name'] ?? ''));
+        $contactPerson = trim((string) ($_POST['contact_person'] ?? ''));
+        $phone         = trim((string) ($_POST['phone'] ?? ''));
+        $email         = trim((string) ($_POST['email'] ?? ''));
+        $city          = trim((string) ($_POST['city'] ?? ''));
+        $address       = trim((string) ($_POST['address'] ?? ''));
+        $status        = trim((string) ($_POST['status'] ?? 'Prospect'));
+        $notes         = trim((string) ($_POST['notes'] ?? ''));
 
-        $assignedSalesId = $isAdm
-            ? (int) ($_POST['assigned_sales_id'] ?? $uid)
-            : $uid;
+        if (!in_array($status, $allowedStatuses, true)) {
+            $status = 'Prospect';
+        }
+
+        if ($isAdm) {
+            $rawSalesId = (int) ($_POST['assigned_sales_id'] ?? 0);
+            $assignedSalesId = in_array($rawSalesId, $validSalesIds, true) ? $rawSalesId : null;
+        } else {
+            $assignedSalesId = $uid;
+        }
 
         if ($companyName === '' || $contactPerson === '') {
-            setFlash('error', 'Nama Perusahaan Supplier dan Nama PIC wajib diisi.');
-            redirectPage('contacts');
-        }
-        if (!array_key_exists($status, $statusLabels)) {
-            setFlash('error', 'Status kemitraan supplier tidak valid.');
-            redirectPage('contacts');
-        }
-        if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            setFlash('error', 'Format email supplier tidak valid.');
+            setFlash('error', 'Nama warung/instansi dan kontak PIC wajib diisi.');
             redirectPage('contacts');
         }
 
-        // Validasi kepemilikan data jika Sales sedang mengedit
-        if ($id > 0 && !$isAdm) {
-            $stmtOwn = mysqli_prepare($conn, 'SELECT id FROM contacts WHERE id = ? AND assigned_sales_id = ? LIMIT 1');
-            mysqli_stmt_bind_param($stmtOwn, 'ii', $id, $uid);
-            mysqli_stmt_execute($stmtOwn);
-            $isOwner = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtOwn)) !== null;
-            mysqli_stmt_close($stmtOwn);
-
-            if (!$isOwner) {
-                setFlash('error', 'Anda tidak memiliki akses untuk mengubah mitra supplier ini.');
-                redirectPage('contacts');
-            }
-        }
-
+        $codeParam    = $customerCode !== '' ? $customerCode : null;
         $phoneParam   = $phone !== '' ? $phone : null;
         $emailParam   = $email !== '' ? $email : null;
         $cityParam    = $city !== '' ? $city : null;
         $addressParam = $address !== '' ? $address : null;
         $notesParam   = $notes !== '' ? $notes : null;
-        $salesParam   = $assignedSalesId > 0 ? $assignedSalesId : null;
 
-        if ($id > 0) {
+        if ($act === 'create') {
+            $stmt = mysqli_prepare(
+                $conn,
+                'INSERT INTO contacts (customer_code, company_name, contact_person, phone, email, city, address, status, assigned_sales_id, notes)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            );
+            if ($stmt) {
+                mysqli_stmt_bind_param(
+                    $stmt,
+                    'ssssssssis',
+                    $codeParam,
+                    $companyName,
+                    $contactPerson,
+                    $phoneParam,
+                    $emailParam,
+                    $cityParam,
+                    $addressParam,
+                    $status,
+                    $assignedSalesId,
+                    $notesParam
+                );
+                if (mysqli_stmt_execute($stmt)) {
+                    setFlash('success', 'Data mitra warung/instansi berhasil ditambahkan.');
+                } else {
+                    setFlash('error', 'Gagal menambahkan data mitra.');
+                }
+                mysqli_stmt_close($stmt);
+            }
+        } elseif ($id > 0) {
+            if (!$isAdm) {
+                $stmtCheck = mysqli_prepare($conn, 'SELECT assigned_sales_id FROM contacts WHERE id = ? LIMIT 1');
+                $canEdit = false;
+                if ($stmtCheck) {
+                    mysqli_stmt_bind_param($stmtCheck, 'i', $id);
+                    mysqli_stmt_execute($stmtCheck);
+                    $existing = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtCheck));
+                    mysqli_stmt_close($stmtCheck);
+                    $canEdit = $existing && (int) ($existing['assigned_sales_id'] ?? 0) === $uid;
+                }
+
+                if (!$canEdit) {
+                    setFlash('error', 'Anda tidak memiliki akses untuk mengubah mitra ini.');
+                    redirectPage('contacts');
+                }
+            }
+
             $stmt = mysqli_prepare(
                 $conn,
                 'UPDATE contacts
-                SET company_name = ?, contact_person = ?, phone = ?, email = ?,
-                    city = ?, address = ?, status = ?, assigned_sales_id = ?, notes = ?
-                WHERE id = ?'
+                 SET customer_code = ?, company_name = ?, contact_person = ?, phone = ?, email = ?, city = ?, address = ?, status = ?, assigned_sales_id = ?, notes = ?
+                 WHERE id = ?'
             );
-            mysqli_stmt_bind_param(
-                $stmt,
-                'sssssssisi',
-                $companyName,
-                $contactPerson,
-                $phoneParam,
-                $emailParam,
-                $cityParam,
-                $addressParam,
-                $status,
-                $salesParam,
-                $notesParam,
-                $id
-            );
-            mysqli_stmt_execute($stmt);
-            mysqli_stmt_close($stmt);
-
-            setFlash('success', "Data supplier '{$companyName}' berhasil diperbarui.");
-        } else {
-            // Generate kode supplier otomatis (SUP-001, dst.)
-            $maxRow       = mysqli_fetch_assoc(mysqli_query($conn, 'SELECT COALESCE(MAX(id), 0) AS max_id FROM contacts'));
-            $nextNum      = ((int) ($maxRow['max_id'] ?? 0)) + 1;
-            $supplierCode = sprintf('SUP-%03d', $nextNum);
-
-            $stmt = mysqli_prepare(
-                $conn,
-                'INSERT INTO contacts
-                    (supplier_code, company_name, contact_person, phone, email, city, address, status, assigned_sales_id, notes)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-            );
-            mysqli_stmt_bind_param(
-                $stmt,
-                'ssssssssis',
-                $supplierCode,
-                $companyName,
-                $contactPerson,
-                $phoneParam,
-                $emailParam,
-                $cityParam,
-                $addressParam,
-                $status,
-                $salesParam,
-                $notesParam
-            );
-            mysqli_stmt_execute($stmt);
-            mysqli_stmt_close($stmt);
-
-            setFlash('success', "Mitra supplier '{$companyName}' ({$supplierCode}) berhasil ditambahkan.");
+            if ($stmt) {
+                mysqli_stmt_bind_param(
+                    $stmt,
+                    'ssssssssisi',
+                    $codeParam,
+                    $companyName,
+                    $contactPerson,
+                    $phoneParam,
+                    $emailParam,
+                    $cityParam,
+                    $addressParam,
+                    $status,
+                    $assignedSalesId,
+                    $notesParam,
+                    $id
+                );
+                if (mysqli_stmt_execute($stmt)) {
+                    setFlash('success', 'Data mitra berhasil diperbarui.');
+                } else {
+                    setFlash('error', 'Gagal memperbarui data mitra.');
+                }
+                mysqli_stmt_close($stmt);
+            }
         }
 
         redirectPage('contacts');
     }
 
-    if ($action === 'delete') {
+    if ($act === 'delete') {
         $id = (int) ($_POST['id'] ?? 0);
-
-        if ($isAdm) {
-            $stmt = mysqli_prepare($conn, 'DELETE FROM contacts WHERE id = ?');
-            mysqli_stmt_bind_param($stmt, 'i', $id);
-        } else {
-            $stmt = mysqli_prepare($conn, 'DELETE FROM contacts WHERE id = ? AND assigned_sales_id = ?');
-            mysqli_stmt_bind_param($stmt, 'ii', $id, $uid);
+        if ($id > 0) {
+            if ($isAdm) {
+                $stmt = mysqli_prepare($conn, 'DELETE FROM contacts WHERE id = ?');
+                if ($stmt) {
+                    mysqli_stmt_bind_param($stmt, 'i', $id);
+                    mysqli_stmt_execute($stmt);
+                    mysqli_stmt_close($stmt);
+                }
+                setFlash('success', 'Data mitra berhasil dihapus.');
+            } else {
+                $stmt = mysqli_prepare($conn, 'DELETE FROM contacts WHERE id = ? AND assigned_sales_id = ?');
+                if ($stmt) {
+                    mysqli_stmt_bind_param($stmt, 'ii', $id, $uid);
+                    mysqli_stmt_execute($stmt);
+                    $affected = mysqli_stmt_affected_rows($stmt);
+                    mysqli_stmt_close($stmt);
+                    setFlash(
+                        $affected > 0 ? 'success' : 'error',
+                        $affected > 0 ? 'Data mitra berhasil dihapus.' : 'Mitra tidak ditemukan atau bukan milik Anda.'
+                    );
+                }
+            }
         }
-
-        mysqli_stmt_execute($stmt);
-        $affected = mysqli_stmt_affected_rows($stmt);
-        mysqli_stmt_close($stmt);
-
-        setFlash(
-            $affected > 0 ? 'success' : 'error',
-            $affected > 0 ? 'Data mitra supplier berhasil dihapus.' : 'Supplier tidak ditemukan atau akses ditolak.'
-        );
         redirectPage('contacts');
     }
 }
 
-// Ambil Data Edit jika ada ?edit=ID
-$editContact = null;
-if (isset($_GET['edit'])) {
-    $editId = (int) $_GET['edit'];
-    if ($isAdm) {
-        $stmt = mysqli_prepare($conn, 'SELECT * FROM contacts WHERE id = ? LIMIT 1');
-        mysqli_stmt_bind_param($stmt, 'i', $editId);
-    } else {
-        $stmt = mysqli_prepare($conn, 'SELECT * FROM contacts WHERE id = ? AND assigned_sales_id = ? LIMIT 1');
-        mysqli_stmt_bind_param($stmt, 'ii', $editId, $uid);
-    }
-    mysqli_stmt_execute($stmt);
-    $editContact = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
-    mysqli_stmt_close($stmt);
-}
+$search       = trim((string) ($_GET['q'] ?? ''));
+$statusFilter = trim((string) ($_GET['status'] ?? 'all'));
+$salesFilter  = (int) ($_GET['sales_id'] ?? 0);
 
-// Filter & Pencarian
-$keyword      = trim($_GET['q'] ?? '');
-$filterStatus = $_GET['status'] ?? '';
-$filterCity   = trim($_GET['city'] ?? '');
-
-$whereClauses = [];
-$bindTypes    = '';
-$bindParams   = [];
+$where  = [];
+$params = [];
+$types  = '';
 
 if (!$isAdm) {
-    $whereClauses[] = 'c.assigned_sales_id = ?';
-    $bindTypes     .= 'i';
-    $bindParams[]   = $uid;
-}
-if (array_key_exists($filterStatus, $statusLabels)) {
-    $whereClauses[] = 'c.status = ?';
-    $bindTypes     .= 's';
-    $bindParams[]   = $filterStatus;
-}
-if ($filterCity !== '') {
-    $whereClauses[] = 'c.city = ?';
-    $bindTypes     .= 's';
-    $bindParams[]   = $filterCity;
-}
-if ($keyword !== '') {
-    $whereClauses[] = '(c.supplier_code LIKE ? OR c.company_name LIKE ? OR c.contact_person LIKE ? OR c.phone LIKE ?)';
-    $bindTypes     .= 'ssss';
-    $like           = "%{$keyword}%";
-    array_push($bindParams, $like, $like, $like, $like);
+    $where[]  = 'c.assigned_sales_id = ?';
+    $params[] = $uid;
+    $types   .= 'i';
+} elseif ($salesFilter > 0) {
+    $where[]  = 'c.assigned_sales_id = ?';
+    $params[] = $salesFilter;
+    $types   .= 'i';
 }
 
-$whereSql = !empty($whereClauses) ? 'WHERE ' . implode(' AND ', $whereClauses) : '';
-$sqlList  = "SELECT
-                c.*,
-                u.full_name AS sales_name,
-                (SELECT COUNT(*) FROM leads l WHERE l.contact_id = c.id) AS total_leads
-            FROM contacts c
-            LEFT JOIN users u ON c.assigned_sales_id = u.id
-            {$whereSql}
-            ORDER BY c.id DESC";
-
-$stmtList = mysqli_prepare($conn, $sqlList);
-if ($bindTypes !== '') {
-    mysqli_stmt_bind_param($stmtList, $bindTypes, ...$bindParams);
+if (in_array($statusFilter, $allowedStatuses, true)) {
+    $where[]  = 'c.status = ?';
+    $params[] = $statusFilter;
+    $types   .= 's';
 }
-mysqli_stmt_execute($stmtList);
-$contacts = mysqli_fetch_all(mysqli_stmt_get_result($stmtList), MYSQLI_ASSOC);
-mysqli_stmt_close($stmtList);
 
-// Ringkasan Mitra Supplier & Daftar Kota
-$scopeWhere = $isAdm ? '' : "WHERE assigned_sales_id = {$uid}";
-$summary    = mysqli_fetch_assoc(mysqli_query(
-    $conn,
-    "SELECT
-        COUNT(*) AS total,
-        COALESCE(SUM(CASE WHEN status = 'Active Supplier' THEN 1 ELSE 0 END), 0) AS active_cnt,
-        COALESCE(SUM(CASE WHEN status = 'Prospect' THEN 1 ELSE 0 END), 0) AS prospect_cnt
-    FROM contacts {$scopeWhere}"
-)) ?: ['total' => 0, 'active_cnt' => 0, 'prospect_cnt' => 0];
-
-$cities    = [];
-$resCities = mysqli_query(
-    $conn,
-    "SELECT DISTINCT city FROM contacts WHERE city IS NOT NULL AND city != '' "
-    . ($isAdm ? '' : "AND assigned_sales_id = {$uid} ")
-    . 'ORDER BY city ASC'
-);
-while ($ct = mysqli_fetch_assoc($resCities)) {
-    $cities[] = $ct['city'];
+if ($search !== '') {
+    $where[]  = '(c.customer_code LIKE ? OR c.company_name LIKE ? OR c.contact_person LIKE ? OR c.city LIKE ? OR c.phone LIKE ?)';
+    $like     = '%' . $search . '%';
+    $params[] = $like;
+    $params[] = $like;
+    $params[] = $like;
+    $params[] = $like;
+    $params[] = $like;
+    $types   .= 'sssss';
 }
+
+$sql = 'SELECT c.*, u.full_name AS sales_name
+        FROM contacts c
+        LEFT JOIN users u ON c.assigned_sales_id = u.id';
+if ($where !== []) {
+    $sql .= ' WHERE ' . implode(' AND ', $where);
+}
+$sql .= ' ORDER BY c.id DESC';
+
+$contacts = [];
+if ($types === '') {
+    $res = mysqli_query($conn, $sql);
+    if ($res) {
+        while ($row = mysqli_fetch_assoc($res)) {
+            $contacts[] = $row;
+        }
+        mysqli_free_result($res);
+    }
+} else {
+    $stmt = mysqli_prepare($conn, $sql);
+    if ($stmt) {
+        mysqli_stmt_bind_param($stmt, $types, ...$params);
+        mysqli_stmt_execute($stmt);
+        $res = mysqli_stmt_get_result($stmt);
+        if ($res) {
+            while ($row = mysqli_fetch_assoc($res)) {
+                $contacts[] = $row;
+            }
+        }
+        mysqli_stmt_close($stmt);
+    }
+}
+
+$badgeMap = [
+    'Active Customer' => 'badge-green',
+    'Prospect'        => 'badge-amber',
+    'Inactive'        => 'badge-muted',
+];
 ?>
 
-<!-- ==================== TAMPILAN HTML (TANPA CSS) ==================== -->
-<section>
-    <header>
-        <h1>Database Mitra Supplier &amp; Pemasok</h1>
-        <p>
-            Total Mitra: <strong><?= (int) $summary['total'] ?></strong> |
-            Supplier Aktif: <strong><?= (int) $summary['active_cnt'] ?></strong> |
-            Calon Supplier: <strong><?= (int) $summary['prospect_cnt'] ?></strong>
-        </p>
-    </header>
+<div class="card-head">
+    <div>
+        <div class="card-title">Data Mitra Warung &amp; Instansi</div>
+        <div class="card-subtitle">Kelola data warung, toko kelontong, dan instansi/pemerintah beserta PIC dan sales penanggung jawab</div>
+    </div>
+    <button type="button" class="btn-primary btn-inline" onclick="openContactModal()">
+        <i class="fa-solid fa-plus"></i> Tambah Mitra
+    </button>
+</div>
 
-    <?php if ($flash = getFlash()): ?>
-        <div role="alert">
-            <strong><?= e(ucfirst($flash['type'])) ?>:</strong> <?= e($flash['message']) ?>
+<form method="GET" action="index.php" class="module-toolbar">
+    <input type="hidden" name="page" value="contacts">
+
+    <div class="toolbar-filters">
+        <div class="search-box">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="text" name="q" value="<?= e($search) ?>" placeholder="Cari kode, warung/instansi, PIC, kota, atau HP...">
         </div>
-    <?php endif; ?>
 
-    <hr>
+        <button type="submit" name="status" value="all" class="filter-pill <?= $statusFilter === 'all' ? 'active' : '' ?>">Semua</button>
+        <button type="submit" name="status" value="Active Customer" class="filter-pill <?= $statusFilter === 'Active Customer' ? 'active' : '' ?>">Mitra Aktif</button>
+        <button type="submit" name="status" value="Prospect" class="filter-pill <?= $statusFilter === 'Prospect' ? 'active' : '' ?>">Prospek</button>
+        <button type="submit" name="status" value="Inactive" class="filter-pill <?= $statusFilter === 'Inactive' ? 'active' : '' ?>">Nonaktif</button>
 
-    <!-- Form Tambah / Edit Mitra Supplier -->
-    <section>
-        <h2><?= $editContact ? 'Edit Mitra Supplier (' . e($editContact['supplier_code'] ?? '') . ')' : 'Tambah Mitra Supplier Baru' ?></h2>
+        <?php if ($isAdm): ?>
+            <select name="sales_id" class="form-control" style="width: auto; min-width: 165px; padding: 8px 12px; font-size: 12.5px;" onchange="this.form.submit()">
+                <option value="0">Semua Sales</option>
+                <?php foreach ($salesList as $sl): ?>
+                    <option value="<?= $sl['id'] ?>" <?= $salesFilter === $sl['id'] ? 'selected' : '' ?>><?= e($sl['full_name']) ?></option>
+                <?php endforeach; ?>
+            </select>
+        <?php endif; ?>
+    </div>
+
+    <div class="action-row">
+        <button type="submit" class="btn-ghost-sm"><i class="fa-solid fa-filter"></i> Filter</button>
+        <?php if ($search !== '' || $statusFilter !== 'all' || $salesFilter > 0): ?>
+            <a href="index.php?page=contacts" class="btn-ghost-sm">Reset</a>
+        <?php endif; ?>
+    </div>
+</form>
+
+<div class="table-wrap">
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Kode</th>
+                <th>Warung / Instansi</th>
+                <th>Kontak PIC</th>
+                <th>Kota</th>
+                <th>Status</th>
+                <th>Sales PIC</th>
+                <th style="text-align: right;">Aksi</th>
+            </tr>
+        </thead>
+        <tbody>
+            <?php if ($contacts !== []): ?>
+                <?php foreach ($contacts as $c): ?>
+                    <?php $st = (string) ($c['status'] ?? 'Prospect'); ?>
+                    <tr>
+                        <td class="mono" style="font-weight: 600; color: var(--accent-secondary-text);">
+                            <?= e($c['customer_code'] ?: '-') ?>
+                        </td>
+                        <td>
+                            <div style="font-weight: 600; color: var(--text-main);"><?= e($c['company_name']) ?></div>
+                            <?php if (!empty($c['address'])): ?>
+                                <div style="font-size: 11.5px; color: var(--text-muted);"><?= e($c['address']) ?></div>
+                            <?php endif; ?>
+                        </td>
+                        <td>
+                            <div style="font-weight: 500;"><?= e($c['contact_person']) ?></div>
+                            <div style="font-size: 11.5px; color: var(--text-muted);" class="mono">
+                                <?= e($c['phone'] ?: '-') ?><?= !empty($c['email']) ? ' · ' . e($c['email']) : '' ?>
+                            </div>
+                        </td>
+                        <td><?= e($c['city'] ?: '-') ?></td>
+                        <td>
+                            <span class="badge <?= e($badgeMap[$st] ?? 'badge-muted') ?>">
+                                <?= e($st === 'Active Customer' ? 'Mitra Aktif' : ($st === 'Prospect' ? 'Prospek' : 'Nonaktif')) ?>
+                            </span>
+                        </td>
+                        <td><?= e($c['sales_name'] ?: 'Belum di-assign') ?></td>
+                        <td style="text-align: right;">
+                            <div class="action-row" style="justify-content: flex-end;">
+                                <button type="button" class="btn-ghost-sm" onclick='editContactModal(<?= json_encode($c, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'>
+                                    <i class="fa-solid fa-pen"></i> Edit
+                                </button>
+                                <form method="POST" action="index.php?page=contacts" style="display: inline;" onsubmit="return confirm('Hapus data mitra ini?');">
+                                    <input type="hidden" name="action" value="delete">
+                                    <input type="hidden" name="id" value="<?= (int) $c['id'] ?>">
+                                    <button type="submit" class="btn-danger-sm">
+                                        <i class="fa-solid fa-trash"></i>
+                                    </button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+            <?php else: ?>
+                <tr>
+                    <td colspan="7" style="text-align: center; padding: 28px; color: var(--text-muted);">
+                        Belum ada data mitra warung atau instansi yang sesuai filter.
+                    </td>
+                </tr>
+            <?php endif; ?>
+        </tbody>
+    </table>
+</div>
+
+<div id="contactModal" class="modal-overlay" onclick="if (event.target === this) closeContactModal()">
+    <div class="modal-box">
+        <div class="modal-head">
+            <div id="contactModalTitle" class="modal-title">Tambah Mitra</div>
+            <button type="button" class="btn-ghost-sm" onclick="closeContactModal()"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
         <form method="POST" action="index.php?page=contacts">
-            <input type="hidden" name="action" value="save">
-            <input type="hidden" name="id" value="<?= (int) ($editContact['id'] ?? 0) ?>">
+            <div class="modal-body">
+                <input type="hidden" name="action" id="cntAction" value="create">
+                <input type="hidden" name="id" id="cntId" value="">
 
-            <fieldset>
-                <legend>Informasi Mitra Supplier</legend>
+                <div class="form-grid-2">
+                    <div class="form-group">
+                        <label class="form-label" for="cntCode">Kode Mitra</label>
+                        <input type="text" name="customer_code" id="cntCode" class="form-control mono" placeholder="Contoh: WRG-005 / INS-004">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="cntStatus">Status Mitra</label>
+                        <select name="status" id="cntStatus" class="form-control">
+                            <option value="Prospect">Prospek (Prospect)</option>
+                            <option value="Active Customer">Mitra Aktif (Active Customer)</option>
+                            <option value="Inactive">Nonaktif (Inactive)</option>
+                        </select>
+                    </div>
+                </div>
 
-                <p>
-                    <label for="company_name">Nama Perusahaan / Pabrik / Distributor *</label><br>
-                    <input type="text" id="company_name" name="company_name" required
-                        placeholder="PT Sumber Pangan Sejahtera"
-                        value="<?= e($editContact['company_name'] ?? '') ?>">
-                </p>
+                <div class="form-group">
+                    <label class="form-label" for="cntCompany">Nama Warung / Instansi</label>
+                    <input type="text" name="company_name" id="cntCompany" class="form-control" placeholder="Contoh: Warung Berkah / Dinas Pendidikan..." required>
+                </div>
 
-                <p>
-                    <label for="contact_person">Nama PIC / Marketing Supplier *</label><br>
-                    <input type="text" id="contact_person" name="contact_person" required
-                        placeholder="Hendra Wijaya"
-                        value="<?= e($editContact['contact_person'] ?? '') ?>">
-                </p>
+                <div class="form-grid-2">
+                    <div class="form-group">
+                        <label class="form-label" for="cntPic">Nama Kontak / PIC</label>
+                        <input type="text" name="contact_person" id="cntPic" class="form-control" placeholder="Nama pemilik warung atau PIC instansi" required>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="cntPhone">No. HP / WhatsApp</label>
+                        <input type="text" name="phone" id="cntPhone" class="form-control mono" placeholder="08xxxxxxxxxx">
+                    </div>
+                </div>
 
-                <p>
-                    <label for="phone">No. WhatsApp / Telepon</label><br>
-                    <input type="text" id="phone" name="phone"
-                        placeholder="0812xxxxxxxx"
-                        value="<?= e($editContact['phone'] ?? '') ?>">
-                </p>
-
-                <p>
-                    <label for="email">Email Supplier</label><br>
-                    <input type="email" id="email" name="email"
-                        placeholder="pic@supplier.co.id"
-                        value="<?= e($editContact['email'] ?? '') ?>">
-                </p>
-
-                <p>
-                    <label for="city">Kota / Wilayah Sumber Pasokan</label><br>
-                    <input type="text" id="city" name="city"
-                        placeholder="Surakarta"
-                        value="<?= e($editContact['city'] ?? '') ?>">
-                </p>
-
-                <p>
-                    <label for="status">Status Kemitraan *</label><br>
-                    <select id="status" name="status" required>
-                        <?php foreach ($statusLabels as $val => $label): ?>
-                            <option value="<?= e($val) ?>"
-                                <?= ($editContact['status'] ?? 'Prospect') === $val ? 'selected' : '' ?>>
-                                <?= e($label) ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                </p>
+                <div class="form-grid-2">
+                    <div class="form-group">
+                        <label class="form-label" for="cntEmail">Email</label>
+                        <input type="email" name="email" id="cntEmail" class="form-control" placeholder="email@contoh.go.id">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="cntCity">Kota / Kabupaten</label>
+                        <input type="text" name="city" id="cntCity" class="form-control" placeholder="Surakarta, Klaten, Boyolali...">
+                    </div>
+                </div>
 
                 <?php if ($isAdm): ?>
-                    <p>
-                        <label for="assigned_sales_id">PIC Sales Trading *</label><br>
-                        <select id="assigned_sales_id" name="assigned_sales_id" required>
-                            <?php foreach ($salesUsers as $sales): ?>
-                                <option value="<?= (int) $sales['id'] ?>"
-                                    <?= (int) ($editContact['assigned_sales_id'] ?? 0) === (int) $sales['id'] ? 'selected' : '' ?>>
-                                    <?= e($sales['full_name']) ?>
-                                </option>
+                    <div class="form-group">
+                        <label class="form-label" for="cntSales">Sales Penanggung Jawab</label>
+                        <select name="assigned_sales_id" id="cntSales" class="form-control">
+                            <option value="0">-- Belum di-assign --</option>
+                            <?php foreach ($salesList as $sl): ?>
+                                <option value="<?= $sl['id'] ?>"><?= e($sl['full_name']) ?></option>
                             <?php endforeach; ?>
                         </select>
-                    </p>
+                    </div>
                 <?php endif; ?>
 
-                <p>
-                    <label for="address">Alamat Gudang / Pabrik Supplier</label><br>
-                    <textarea id="address" name="address" rows="2"
-                            placeholder="Jl. Adi Sucipto No. 45, Colomadu..."><?= e($editContact['address'] ?? '') ?></textarea>
-                </p>
+                <div class="form-group">
+                    <label class="form-label" for="cntAddress">Alamat</label>
+                    <input type="text" name="address" id="cntAddress" class="form-control" placeholder="Alamat lengkap warung atau kantor instansi">
+                </div>
 
-                <p>
-                    <label for="notes">Catatan Kapasitas Pasokan &amp; TOP</label><br>
-                    <textarea id="notes" name="notes" rows="2"
-                            placeholder="Suplai beras stabil dan bisa kirim mingguan..."><?= e($editContact['notes'] ?? '') ?></textarea>
-                </p>
+                <div class="form-group">
+                    <label class="form-label" for="cntNotes">Catatan</label>
+                    <textarea name="notes" id="cntNotes" rows="2" class="form-control" placeholder="Skema bayar, jadwal order rutin, atau kebutuhan khusus..."></textarea>
+                </div>
+            </div>
 
-                <p>
-                    <button type="submit"><?= $editContact ? 'Simpan Perubahan' : 'Simpan Mitra Supplier' ?></button>
-                    <?php if ($editContact): ?>
-                        <a href="index.php?page=contacts">Batal Edit</a>
-                    <?php endif; ?>
-                </p>
-            </fieldset>
+            <div class="modal-foot">
+                <button type="button" class="btn-ghost-sm" onclick="closeContactModal()">Batal</button>
+                <button type="submit" class="btn-primary btn-inline" style="margin-top: 0;">Simpan Mitra</button>
+            </div>
         </form>
-    </section>
+    </div>
+</div>
 
-    <hr>
+<script>
+    function openContactModal() {
+        document.getElementById('contactModalTitle').textContent = 'Tambah Mitra';
+        document.getElementById('cntAction').value = 'create';
+        document.getElementById('cntId').value = '';
+        document.getElementById('cntCode').value = '';
+        document.getElementById('cntStatus').value = 'Prospect';
+        document.getElementById('cntCompany').value = '';
+        document.getElementById('cntPic').value = '';
+        document.getElementById('cntPhone').value = '';
+        document.getElementById('cntEmail').value = '';
+        document.getElementById('cntCity').value = '';
+        const salesSelect = document.getElementById('cntSales');
+        if (salesSelect) {
+            salesSelect.value = '0';
+        }
+        document.getElementById('cntAddress').value = '';
+        document.getElementById('cntNotes').value = '';
+        document.getElementById('contactModal').classList.add('open');
+    }
 
-    <!-- Filter & Tabel Daftar Mitra Supplier -->
-    <section>
-        <h2>Daftar Mitra Supplier</h2>
-        <form method="GET" action="index.php">
-            <input type="hidden" name="page" value="contacts">
+    function editContactModal(item) {
+        document.getElementById('contactModalTitle').textContent = 'Edit Mitra';
+        document.getElementById('cntAction').value = 'update';
+        document.getElementById('cntId').value = item.id;
+        document.getElementById('cntCode').value = item.customer_code || '';
+        document.getElementById('cntStatus').value = item.status || 'Prospect';
+        document.getElementById('cntCompany').value = item.company_name || '';
+        document.getElementById('cntPic').value = item.contact_person || '';
+        document.getElementById('cntPhone').value = item.phone || '';
+        document.getElementById('cntEmail').value = item.email || '';
+        document.getElementById('cntCity').value = item.city || '';
+        const salesSelect = document.getElementById('cntSales');
+        if (salesSelect) {
+            salesSelect.value = item.assigned_sales_id ? String(item.assigned_sales_id) : '0';
+        }
+        document.getElementById('cntAddress').value = item.address || '';
+        document.getElementById('cntNotes').value = item.notes || '';
+        document.getElementById('contactModal').classList.add('open');
+    }
 
-            <label for="filter_q">Cari:</label>
-            <input type="text" id="filter_q" name="q" placeholder="Kode, perusahaan, PIC, HP..."
-                value="<?= e($keyword) ?>">
-
-            <label for="filter_status">Status:</label>
-            <select id="filter_status" name="status">
-                <option value="">Semua Status</option>
-                <?php foreach ($statusLabels as $val => $label): ?>
-                    <option value="<?= e($val) ?>" <?= $filterStatus === $val ? 'selected' : '' ?>>
-                        <?= e($label) ?>
-                    </option>
-                <?php endforeach; ?>
-            </select>
-
-            <label for="filter_city">Kota:</label>
-            <select id="filter_city" name="city">
-                <option value="">Semua Kota</option>
-                <?php foreach ($cities as $ct): ?>
-                    <option value="<?= e($ct) ?>" <?= $filterCity === $ct ? 'selected' : '' ?>>
-                        <?= e($ct) ?>
-                    </option>
-                <?php endforeach; ?>
-            </select>
-
-            <button type="submit">Filter</button>
-            <a href="index.php?page=contacts">Reset</a>
-        </form>
-
-        <br>
-
-        <table border="1" cellpadding="6" cellspacing="0">
-            <thead>
-                <tr>
-                    <th>Kode</th>
-                    <th>Perusahaan &amp; Alamat</th>
-                    <th>PIC &amp; Kontak</th>
-                    <th>Kota</th>
-                    <th>Status Kemitraan</th>
-                    <?php if ($isAdm): ?>
-                        <th>PIC Sales</th>
-                    <?php endif; ?>
-                    <th>Negosiasi</th>
-                    <th>Catatan</th>
-                    <th>Aksi</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if (empty($contacts)): ?>
-                    <tr>
-                        <td colspan="<?= $isAdm ? 9 : 8 ?>">Belum ada data mitra supplier yang sesuai.</td>
-                    </tr>
-                <?php else: ?>
-                    <?php foreach ($contacts as $sup): ?>
-                        <tr>
-                            <td><?= e($sup['supplier_code'] ?: '-') ?></td>
-                            <td>
-                                <strong><?= e($sup['company_name']) ?></strong>
-                                <?php if (!empty($sup['address'])): ?>
-                                    <br><small><?= e($sup['address']) ?></small>
-                                <?php endif; ?>
-                            </td>
-                            <td>
-                                <?= e($sup['contact_person']) ?>
-                                <?php if (!empty($sup['phone'])): ?>
-                                    <br><small>Telp/WA: <?= e($sup['phone']) ?></small>
-                                <?php endif; ?>
-                                <?php if (!empty($sup['email'])): ?>
-                                    <br><small>Email: <?= e($sup['email']) ?></small>
-                                <?php endif; ?>
-                            </td>
-                            <td><?= e($sup['city'] ?: '-') ?></td>
-                            <td><?= e($statusLabels[$sup['status']] ?? $sup['status']) ?></td>
-                            <?php if ($isAdm): ?>
-                                <td><?= e($sup['sales_name'] ?: '-') ?></td>
-                            <?php endif; ?>
-                            <td><?= (int) $sup['total_leads'] ?></td>
-                            <td><?= e($sup['notes'] ?: '-') ?></td>
-                            <td>
-                                <a href="index.php?page=contacts&amp;edit=<?= (int) $sup['id'] ?>">Edit</a>
-                                <form method="POST" action="index.php?page=contacts"
-                                      onsubmit="return confirm('Yakin ingin menghapus mitra <?= e($sup['company_name']) ?>? Riwayat negosiasi terkait juga akan terhapus.');">
-                                    <input type="hidden" name="action" value="delete">
-                                    <input type="hidden" name="id" value="<?= (int) $sup['id'] ?>">
-                                    <button type="submit">Hapus</button>
-                                </form>
-                            </td>
-                        </tr>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-            </tbody>
-        </table>
-    </section>
-</section>
+    function closeContactModal() {
+        document.getElementById('contactModal').classList.remove('open');
+    }
+</script>

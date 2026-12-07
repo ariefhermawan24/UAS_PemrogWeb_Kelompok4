@@ -25,7 +25,7 @@ function formatSingkatRupiah(float|int|string $amount): string
 
     foreach ($units as $batas => $satuan) {
         if ($abs >= $batas) {
-            $angka     = rtrim(rtrim(number_format($abs / $batas, 1, ',', '.'), '0'), ',');
+            $angka = rtrim(rtrim(number_format($abs / $batas, 1, ',', '.'), '0'), ',');
             return "Rp {$sign}{$angka} {$satuan}";
         }
     }
@@ -42,6 +42,18 @@ function redirectPage(string $page): never
 function setFlash(string $type, string $message): void
 {
     $_SESSION['flash'] = ['type' => $type, 'message' => $message];
+}
+
+function getFlash(): ?array
+{
+    if (empty($_SESSION['flash'])) {
+        return null;
+    }
+
+    $flash = $_SESSION['flash'];
+    unset($_SESSION['flash']);
+
+    return $flash;
 }
 
 function tanggal_id(int|string|null $timestamp = null, bool $withDay = true): string
@@ -77,23 +89,9 @@ function tanggal_id(int|string|null $timestamp = null, bool $withDay = true): st
         'December'  => 'Desember',
     ];
 
-    $namaHari  = $hari[date('l', $ts)] ?? date('l', $ts);
-    $namaBulan = $bulan[date('F', $ts)] ?? date('F', $ts);
-    $tanggal   = date('d', $ts) . ' ' . $namaBulan . ' ' . date('Y', $ts);
+    $tanggal = date('d', $ts) . ' ' . ($bulan[date('F', $ts)] ?? date('F', $ts)) . ' ' . date('Y', $ts);
 
-    return $withDay ? ($namaHari . ', ' . $tanggal) : $tanggal;
-}
-
-function getFlash(): ?array
-{
-    if (empty($_SESSION['flash'])) {
-        return null;
-    }
-
-    $flash = $_SESSION['flash'];
-    unset($_SESSION['flash']);
-
-    return $flash;
+    return $withDay ? (($hari[date('l', $ts)] ?? date('l', $ts)) . ', ' . $tanggal) : $tanggal;
 }
 
 function isAdmin(string $role): bool
@@ -101,13 +99,9 @@ function isAdmin(string $role): bool
     return $role === 'Admin';
 }
 
-function hitungEfisiensi(float $hargaPatokan, float $hargaDeal, int $qty): float
+function hitungNilaiOrder(float $hargaSatuan, int $qty): float
 {
-    if ($qty <= 0 || $hargaDeal >= $hargaPatokan) {
-        return 0.0;
-    }
-
-    return ($hargaPatokan - $hargaDeal) * $qty;
+    return max(0.0, $hargaSatuan) * max(0, $qty);
 }
 
 function hitungPersenTarget(float $realisasi, float $target): int
@@ -129,10 +123,7 @@ function initialsFromName(string $name): string
         return strtoupper(substr($parts[0], 0, 2));
     }
 
-    $first = $parts[0];
-    $last  = $parts[count($parts) - 1];
-
-    return strtoupper(substr($first, 0, 1) . substr($last, 0, 1));
+    return strtoupper(substr($parts[0], 0, 1) . substr($parts[count($parts) - 1], 0, 1));
 }
 
 function getCurrentUser(mysqli $conn, int $userId): ?array
@@ -168,35 +159,43 @@ function getCurrentUser(mysqli $conn, int $userId): ?array
     return $user;
 }
 
-function getRingkasanEfisiensi(mysqli $conn, array $user): array
+function queryScalarFloat(mysqli $conn, string $sql, string $types = '', mixed ...$params): float
 {
-    $realisasi = 0.0;
-    $target    = 0.0;
-
-    if (isAdmin($user['role'])) {
-        $resSaving = mysqli_query($conn, "SELECT COALESCE(SUM(estimated_saving), 0) AS total FROM leads WHERE stage = 'Won'");
-        if ($resSaving) {
-            $realisasi = (float) (mysqli_fetch_assoc($resSaving)['total'] ?? 0);
-            mysqli_free_result($resSaving);
+    if ($types === '') {
+        $res = mysqli_query($conn, $sql);
+        if (!$res) {
+            return 0.0;
         }
-
-        $resTarget = mysqli_query($conn, "SELECT COALESCE(SUM(monthly_target), 0) AS total FROM users WHERE role = 'Sales' AND is_active = 1");
-        if ($resTarget) {
-            $target = (float) (mysqli_fetch_assoc($resTarget)['total'] ?? 0);
-            mysqli_free_result($resTarget);
-        }
-    } else {
-        $stmt = mysqli_prepare($conn, "SELECT COALESCE(SUM(estimated_saving), 0) AS total FROM leads WHERE stage = 'Won' AND sales_id = ?");
-        if ($stmt) {
-            mysqli_stmt_bind_param($stmt, 'i', $user['id']);
-            mysqli_stmt_execute($stmt);
-            $row = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
-            $realisasi = (float) ($row['total'] ?? 0);
-            mysqli_stmt_close($stmt);
-        }
-
-        $target = $user['monthly_target'];
+        $val = (float) (mysqli_fetch_row($res)[0] ?? 0);
+        mysqli_free_result($res);
+        return $val;
     }
+
+    $stmt = mysqli_prepare($conn, $sql);
+    if (!$stmt) {
+        return 0.0;
+    }
+
+    mysqli_stmt_bind_param($stmt, $types, ...$params);
+    mysqli_stmt_execute($stmt);
+    $row = mysqli_fetch_row(mysqli_stmt_get_result($stmt));
+    mysqli_stmt_close($stmt);
+
+    return (float) ($row[0] ?? 0);
+}
+
+function getRingkasanPendapatan(mysqli $conn, array $user): array
+{
+    $admin = isAdmin($user['role']);
+    $uid   = (int) $user['id'];
+
+    $realisasi = $admin
+        ? queryScalarFloat($conn, "SELECT COALESCE(SUM(offered_price * qty), 0) FROM leads WHERE stage = 'Won'")
+        : queryScalarFloat($conn, "SELECT COALESCE(SUM(offered_price * qty), 0) FROM leads WHERE stage = 'Won' AND sales_id = ?", 'i', $uid);
+
+    $target = $admin
+        ? queryScalarFloat($conn, "SELECT COALESCE(SUM(monthly_target), 0) FROM users WHERE role = 'Sales' AND is_active = 1")
+        : (float) $user['monthly_target'];
 
     return [
         'realisasi' => $realisasi,

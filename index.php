@@ -28,13 +28,22 @@ $userAvatar = $dbUser['avatar'];
 
 require_once __DIR__ . '/route.php';
 
-$efisiensi  = getRingkasanEfisiensi($conn, $dbUser);
-$targetPct  = $efisiensi['persen'];
-$targetText = $efisiensi['teks'];
+$sidebarLabels = [
+    'dashboard'  => 'Dashboard',
+    'products'   => 'Komoditas',
+    'contacts'   => 'Mitra',
+    'leads'      => 'Negosiasi Harga',
+    'followup'   => 'Follow Up',
+    'target_tim' => 'Target Tim Sales',
+];
+
+$pendapatan = getRingkasanPendapatan($conn, $dbUser);
+$targetPct  = $pendapatan['persen'];
+$targetText = $pendapatan['teks'];
 
 $flash       = getFlash();
-$sidebarKeys = ['dashboard', 'products', 'contacts', 'leads', 'followup', 'target_tim'];
-$pageTitle   = $activeRoute['title'];
+$sidebarKeys = array_keys($sidebarLabels);
+$pageTitle   = $sidebarLabels[$activePage] ?? $activeRoute['title'];
 $pageIcon    = $activeRoute['icon'];
 $initials    = initialsFromName($userName);
 ?>
@@ -44,7 +53,7 @@ $initials    = initialsFromName($userName);
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= e($pageTitle) ?> - Assalam Supplier Management</title>
+    <title><?= e($pageTitle) ?> - Manajemen Mitra Warung &amp; Instansi</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -70,7 +79,7 @@ $initials    = initialsFromName($userName);
 
         <div class="sidebar-kpi">
             <div class="sidebar-kpi-top">
-                <span>Efisiensi Bulan Ini</span>
+                <span>Pendapatan Bulan Ini</span>
                 <span><?= $targetPct ?>%</span>
             </div>
             <div class="sidebar-kpi-value"><?= e($targetText) ?></div>
@@ -83,12 +92,14 @@ $initials    = initialsFromName($userName);
             <div class="nav-label">Navigasi</div>
             <ul class="nav-list">
                 <?php foreach ($sidebarKeys as $key): ?>
+                    <?php if (!isset($routes[$key])) continue; ?>
                     <?php $item = $routes[$key]; ?>
                     <?php if (!in_array($userRole, $item['roles'], true)) continue; ?>
+                    <?php $navLabel = $sidebarLabels[$key] ?? $item['title']; ?>
                     <li>
                         <a href="index.php?page=<?= urlencode($key) ?>" class="nav-link <?= $activePage === $key ? 'active' : '' ?>">
                             <i class="fa-solid <?= e($item['icon']) ?>"></i>
-                            <span><?= e($item['title']) ?></span>
+                            <span><?= e($navLabel) ?></span>
                         </a>
                     </li>
                 <?php endforeach; ?>
@@ -104,7 +115,7 @@ $initials    = initialsFromName($userName);
                 </button>
                 <div>
                     <h1 class="page-title"><?= e($pageTitle) ?></h1>
-                    <p class="page-subtitle">Sistem Negosiasi Mitra Supplier</p>
+                    <p class="page-subtitle">Manajemen Mitra Warung &amp; Instansi</p>
                 </div>
             </div>
 
@@ -176,7 +187,7 @@ $initials    = initialsFromName($userName);
         </main>
 
         <footer class="footer">
-            <span>&copy; <?= date('Y') ?> Assalaam Hypermart - Vendor & Supply Management</span>
+            <span>&copy; <?= date('Y') ?> Assalaam Hypermart - Manajemen Mitra Warung &amp; Instansi</span>
             <span>Pemograman Web (A2-3A)</span>
         </footer>
     </div>
