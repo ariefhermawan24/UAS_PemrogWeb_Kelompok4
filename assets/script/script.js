@@ -39,3 +39,31 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 });
+
+// Modal Controller
+function openModal(id) {
+  const modal = document.getElementById(id);
+  if (modal) modal.classList.add('open');
+}
+
+function closeModal(id) {
+  const modal = document.getElementById(id);
+  if (modal) modal.classList.remove('open');
+}
+
+// Tutup modal jika klik di luar area modal-box
+document.addEventListener('click', function (e) {
+  if (e.target.classList.contains('modal-overlay')) {
+    e.target.classList.remove('open');
+  }
+});
+
+// Live Search Filter untuk Tabel
+function filterTableRows(inputId, tableId) {
+  const query = document.getElementById(inputId).value.toLowerCase();
+  const rows = document.querySelectorAll(`#${tableId} tbody tr`);
+  rows.forEach(row => {
+    const text = row.textContent.toLowerCase();
+    row.style.display = text.includes(query) ? '' : 'none';
+  });
+}
