@@ -62,14 +62,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Masuk - Assalam mitra Management</title>
+    <script>
+        if (localStorage.getItem('app-theme') === 'light') {
+            document.documentElement.setAttribute('data-theme', 'light');
+        }
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="../assets/css/style.css?v=2">
+    <link rel="stylesheet" href="../assets/css/style.css?v=3">
 </head>
 
 <body class="auth-body">
+    <button type="button" id="themeToggle" class="auth-theme-toggle" aria-label="Ganti Tema" title="Ganti Tema">
+        <i id="themeIcon" class="fa-solid fa-sun"></i>
+    </button>
+
     <div class="auth-card">
         <div class="auth-brand">
             <img src="../assets/img/logos/logo-ah.png" alt="Assalaam Hypermart">
@@ -123,6 +132,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <span>&copy; <?= date('Y') ?> Assalaam Hypermart</span>
         </div>
     </div>
+
+    <script>
+        (function () {
+            const root = document.documentElement;
+            const toggleBtn = document.getElementById('themeToggle');
+            const themeIcon = document.getElementById('themeIcon');
+
+            function syncIcon() {
+                const isLight = root.getAttribute('data-theme') === 'light';
+                themeIcon.className = isLight ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
+                toggleBtn.title = isLight ? 'Ubah ke Mode Gelap' : 'Ubah ke Mode Terang';
+            }
+
+            syncIcon();
+
+            toggleBtn.addEventListener('click', function () {
+                const isLight = root.getAttribute('data-theme') === 'light';
+                if (isLight) {
+                    root.removeAttribute('data-theme');
+                    localStorage.setItem('app-theme', 'dark');
+                } else {
+                    root.setAttribute('data-theme', 'light');
+                    localStorage.setItem('app-theme', 'light');
+                }
+                syncIcon();
+            });
+        })();
+    </script>
 </body>
 
 </html>
