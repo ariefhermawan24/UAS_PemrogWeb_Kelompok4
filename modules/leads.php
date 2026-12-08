@@ -60,6 +60,56 @@ $validContactIds = array_column($contactsList, 'id');
 $validProductIds = array_column($productsList, 'id');
 $validSalesIds   = array_column($salesList, 'id');
 
+$syncLeadState = static function (mysqli $db, int $leadId, int $contactId, string $stage): void {
+    $syncDone = ($stage === 'Won' || $stage === 'Lost') ? 1 : 0;
+
+    if ($leadId > 0) {
+        $stmtFu = mysqli_prepare($db, 'UPDATE follow_ups SET is_completed = ? WHERE lead_id = ?');
+        if ($stmtFu) {
+            mysqli_stmt_bind_param($stmtFu, 'ii', $syncDone, $leadId);
+            mysqli_stmt_execute($stmtFu);
+            mysqli_stmt_close($stmtFu);
+        }
+    }
+
+    if ($contactId > 0) {
+        $stmtStat = mysqli_prepare(
+            $db,
+            "SELECT
+                COUNT(*) AS total_leads,
+                COALESCE(SUM(CASE WHEN stage = 'Won' THEN 1 ELSE 0 END), 0) AS won_total,
+                COALESCE(SUM(CASE WHEN stage NOT IN ('Won', 'Lost') THEN 1 ELSE 0 END), 0) AS active_pipeline
+             FROM leads
+             WHERE contact_id = ?"
+        );
+        if ($stmtStat) {
+            mysqli_stmt_bind_param($stmtStat, 'i', $contactId);
+            mysqli_stmt_execute($stmtStat);
+            $stat = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtStat));
+            mysqli_stmt_close($stmtStat);
+
+            $totalLeads     = (int) ($stat['total_leads'] ?? 0);
+            $wonTotal       = (int) ($stat['won_total'] ?? 0);
+            $activePipeline = (int) ($stat['active_pipeline'] ?? 0);
+
+            if ($wonTotal > 0) {
+                $computedStatus = 'Active Customer';
+            } elseif ($activePipeline > 0 || $totalLeads === 0) {
+                $computedStatus = 'Prospect';
+            } else {
+                $computedStatus = 'Inactive';
+            }
+
+            $stmtCnt = mysqli_prepare($db, 'UPDATE contacts SET status = ? WHERE id = ?');
+            if ($stmtCnt) {
+                mysqli_stmt_bind_param($stmtCnt, 'si', $computedStatus, $contactId);
+                mysqli_stmt_execute($stmtCnt);
+                mysqli_stmt_close($stmtCnt);
+            }
+        }
+    }
+};
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $act = $_POST['action'] ?? '';
 
@@ -119,27 +169,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $closingDate
                 );
                 if (mysqli_stmt_execute($stmt)) {
-                    setFlash('success', 'Penawaran / order berhasil ditambahkan.');
+                    $newLeadId = (int) mysqli_insert_id($conn);
+                    $syncLeadState($conn, $newLeadId, $contactId, $stage);
+                    setFlash('success', 'Penawaran / order berhasil ditambahkan dan status terkait diselaraskan.');
                 } else {
                     setFlash('error', 'Gagal menyimpan data negosiasi harga.');
                 }
                 mysqli_stmt_close($stmt);
             }
         } elseif ($id > 0) {
-            if (!$isAdm) {
-                $stmtChk = mysqli_prepare($conn, 'SELECT sales_id FROM leads WHERE id = ? LIMIT 1');
-                $canEdit = false;
-                if ($stmtChk) {
-                    mysqli_stmt_bind_param($stmtChk, 'i', $id);
-                    mysqli_stmt_execute($stmtChk);
-                    $rowChk = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtChk));
-                    mysqli_stmt_close($stmtChk);
-                    $canEdit = $rowChk && (int) ($rowChk['sales_id'] ?? 0) === $uid;
+            $prevContactId = 0;
+            $stmtChk = mysqli_prepare($conn, 'SELECT sales_id, contact_id FROM leads WHERE id = ? LIMIT 1');
+            $canEdit = false;
+            if ($stmtChk) {
+                mysqli_stmt_bind_param($stmtChk, 'i', $id);
+                mysqli_stmt_execute($stmtChk);
+                $rowChk = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtChk));
+                mysqli_stmt_close($stmtChk);
+                if ($rowChk) {
+                    $prevContactId = (int) ($rowChk['contact_id'] ?? 0);
+                    $canEdit = $isAdm || ((int) ($rowChk['sales_id'] ?? 0) === $uid);
                 }
-                if (!$canEdit) {
-                    setFlash('error', 'Anda tidak memiliki akses untuk mengubah negosiasi ini.');
-                    redirectPage('leads');
-                }
+            }
+
+            if (!$canEdit) {
+                setFlash('error', 'Anda tidak memiliki akses untuk mengubah negosiasi ini.');
+                redirectPage('leads');
             }
 
             $stmt = mysqli_prepare(
@@ -166,7 +221,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $id
                 );
                 if (mysqli_stmt_execute($stmt)) {
-                    setFlash('success', 'Data penawaran / order berhasil diperbarui.');
+                    $syncLeadState($conn, $id, $contactId, $stage);
+                    if ($prevContactId > 0 && $prevContactId !== $contactId) {
+                        $syncLeadState($conn, 0, $prevContactId, $stage);
+                    }
+                    setFlash('success', 'Data penawaran / order berhasil diperbarui dan status terkait diselaraskan.');
                 } else {
                     setFlash('error', 'Gagal memperbarui data negosiasi.');
                 }
@@ -192,14 +251,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } else {
                     mysqli_stmt_bind_param($stmt, 'sii', $newStage, $id, $uid);
                 }
-                if (mysqli_stmt_execute($stmt) && mysqli_stmt_affected_rows($stmt) > 0) {
-                    setFlash('success', "Tahap penawaran dipindahkan ke {$newStage}.");
-                } elseif (mysqli_stmt_errno($stmt) === 0) {
-                    setFlash('success', "Tahap penawaran berada di {$newStage}.");
+                $okMove = mysqli_stmt_execute($stmt) && mysqli_stmt_errno($stmt) === 0;
+                mysqli_stmt_close($stmt);
+
+                if ($okMove) {
+                    $stmtGet = mysqli_prepare($conn, 'SELECT contact_id FROM leads WHERE id = ? LIMIT 1');
+                    $targetContactId = 0;
+                    if ($stmtGet) {
+                        mysqli_stmt_bind_param($stmtGet, 'i', $id);
+                        mysqli_stmt_execute($stmtGet);
+                        $rGet = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtGet));
+                        mysqli_stmt_close($stmtGet);
+                        $targetContactId = (int) ($rGet['contact_id'] ?? 0);
+                    }
+
+                    $syncLeadState($conn, $id, $targetContactId, $newStage);
+                    setFlash('success', "Tahap penawaran diubah ke {$newStage} dan status terkait diselaraskan.");
                 } else {
                     setFlash('error', 'Gagal mengubah tahap penawaran.');
                 }
-                mysqli_stmt_close($stmt);
             }
         }
         redirectPage('leads');
@@ -208,6 +278,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($act === 'delete') {
         $id = (int) ($_POST['id'] ?? 0);
         if ($id > 0) {
+            $stmtCntId = mysqli_prepare($conn, 'SELECT contact_id FROM leads WHERE id = ? LIMIT 1');
+            $delContactId = 0;
+            if ($stmtCntId) {
+                mysqli_stmt_bind_param($stmtCntId, 'i', $id);
+                mysqli_stmt_execute($stmtCntId);
+                $rDel = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtCntId));
+                mysqli_stmt_close($stmtCntId);
+                $delContactId = (int) ($rDel['contact_id'] ?? 0);
+            }
+
             $sqlDel = $isAdm ? 'DELETE FROM leads WHERE id = ?' : 'DELETE FROM leads WHERE id = ? AND sales_id = ?';
             $stmt = mysqli_prepare($conn, $sqlDel);
             if ($stmt) {
@@ -219,7 +299,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 mysqli_stmt_execute($stmt);
                 $ok = mysqli_stmt_affected_rows($stmt) > 0;
                 mysqli_stmt_close($stmt);
-                setFlash($ok ? 'success' : 'error', $ok ? 'Penawaran berhasil dihapus.' : 'Data tidak ditemukan atau bukan milik Anda.');
+
+                if ($ok) {
+                    if ($delContactId > 0) {
+                        $syncLeadState($conn, 0, $delContactId, 'New');
+                    }
+                    setFlash('success', 'Penawaran berhasil dihapus.');
+                } else {
+                    setFlash('error', 'Data tidak ditemukan atau bukan milik Anda.');
+                }
             }
         }
         redirectPage('leads');
@@ -484,8 +572,8 @@ foreach ($leads as $item) {
                 <?php if ($leads !== []): ?>
                     <?php foreach ($leads as $item): ?>
                         <?php
-                        $st        = (string) ($item['stage'] ?? 'New');
-                        $rowColor  = match ($st) {
+                        $st       = (string) ($item['stage'] ?? 'New');
+                        $rowColor = match ($st) {
                             'Won'     => 'var(--accent-primary-text)',
                             'Lost'    => 'var(--danger)',
                             default   => 'var(--accent-secondary-text)',

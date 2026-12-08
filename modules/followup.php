@@ -51,17 +51,88 @@ if ($isAdm) {
 
 $validLeadIds = array_column($leadsOptions, 'id');
 
+$recalcContactStatus = static function (mysqli $db, int $contactId): void {
+    if ($contactId <= 0) {
+        return;
+    }
+
+    $stmtStat = mysqli_prepare(
+        $db,
+        "SELECT
+            COUNT(*) AS total_leads,
+            COALESCE(SUM(CASE WHEN stage = 'Won' THEN 1 ELSE 0 END), 0) AS won_total,
+            COALESCE(SUM(CASE WHEN stage NOT IN ('Won', 'Lost') THEN 1 ELSE 0 END), 0) AS active_pipeline
+         FROM leads
+         WHERE contact_id = ?"
+    );
+    if (!$stmtStat) {
+        return;
+    }
+
+    mysqli_stmt_bind_param($stmtStat, 'i', $contactId);
+    mysqli_stmt_execute($stmtStat);
+    $stat = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtStat));
+    mysqli_stmt_close($stmtStat);
+
+    $totalLeads     = (int) ($stat['total_leads'] ?? 0);
+    $wonTotal       = (int) ($stat['won_total'] ?? 0);
+    $activePipeline = (int) ($stat['active_pipeline'] ?? 0);
+
+    if ($wonTotal > 0) {
+        $computedStatus = 'Active Customer';
+    } elseif ($activePipeline > 0 || $totalLeads === 0) {
+        $computedStatus = 'Prospect';
+    } else {
+        $computedStatus = 'Inactive';
+    }
+
+    $stmtCnt = mysqli_prepare($db, 'UPDATE contacts SET status = ? WHERE id = ?');
+    if ($stmtCnt) {
+        mysqli_stmt_bind_param($stmtCnt, 'si', $computedStatus, $contactId);
+        mysqli_stmt_execute($stmtCnt);
+        mysqli_stmt_close($stmtCnt);
+    }
+};
+
+$applyFollowUpState = static function (mysqli $db, int $leadId, int $isCompleted) use ($recalcContactStatus): void {
+    if ($leadId <= 0) {
+        return;
+    }
+
+    if ($isCompleted === 0) {
+        $stmtUpdLead = mysqli_prepare($db, "UPDATE leads SET stage = 'Qualified' WHERE id = ?");
+        if ($stmtUpdLead) {
+            mysqli_stmt_bind_param($stmtUpdLead, 'i', $leadId);
+            mysqli_stmt_execute($stmtUpdLead);
+            mysqli_stmt_close($stmtUpdLead);
+        }
+    }
+
+    $stmtGetCnt = mysqli_prepare($db, 'SELECT contact_id FROM leads WHERE id = ? LIMIT 1');
+    if ($stmtGetCnt) {
+        mysqli_stmt_bind_param($stmtGetCnt, 'i', $leadId);
+        mysqli_stmt_execute($stmtGetCnt);
+        $rCnt = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtGetCnt));
+        mysqli_stmt_close($stmtGetCnt);
+
+        $contactId = (int) ($rCnt['contact_id'] ?? 0);
+        if ($contactId > 0) {
+            $recalcContactStatus($db, $contactId);
+        }
+    }
+};
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $act = $_POST['action'] ?? '';
 
     if ($act === 'create' || $act === 'update') {
-        $id           = (int) ($_POST['id'] ?? 0);
-        $leadId       = (int) ($_POST['lead_id'] ?? 0);
-        $channel      = trim((string) ($_POST['channel'] ?? 'WhatsApp'));
-        $summary      = trim((string) ($_POST['summary'] ?? ''));
-        $fuDateRaw    = trim((string) ($_POST['followup_date'] ?? ''));
-        $nextFuRaw    = trim((string) ($_POST['next_followup_at'] ?? ''));
-        $isCompleted  = !empty($_POST['is_completed']) ? 1 : 0;
+        $id          = (int) ($_POST['id'] ?? 0);
+        $leadId      = (int) ($_POST['lead_id'] ?? 0);
+        $channel     = trim((string) ($_POST['channel'] ?? 'WhatsApp'));
+        $summary     = trim((string) ($_POST['summary'] ?? ''));
+        $fuDateRaw   = trim((string) ($_POST['followup_date'] ?? ''));
+        $nextFuRaw   = trim((string) ($_POST['next_followup_at'] ?? ''));
+        $isCompleted = !empty($_POST['is_completed']) ? 1 : 0;
 
         if (!in_array($channel, $allowedChannels, true)) {
             $channel = 'WhatsApp';
@@ -75,8 +146,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $fuTs       = $fuDateRaw !== '' ? strtotime($fuDateRaw) : time();
         $followupDt = date('Y-m-d H:i:s', $fuTs ?: time());
 
-        $nextTs     = $nextFuRaw !== '' ? strtotime($nextFuRaw) : false;
-        $nextFuDt   = $nextTs ? date('Y-m-d H:i:s', $nextTs) : null;
+        if ($isCompleted === 1) {
+            $nextFuDt = null;
+        } else {
+            $nextTs   = $nextFuRaw !== '' ? strtotime($nextFuRaw) : false;
+            $nextFuDt = $nextTs ? date('Y-m-d H:i:s', $nextTs) : date('Y-m-d H:i:s', strtotime('+3 days'));
+        }
 
         if ($act === 'create') {
             $stmt = mysqli_prepare(
@@ -87,6 +162,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($stmt) {
                 mysqli_stmt_bind_param($stmt, 'iissssi', $leadId, $uid, $channel, $summary, $followupDt, $nextFuDt, $isCompleted);
                 if (mysqli_stmt_execute($stmt)) {
+                    $applyFollowUpState($conn, $leadId, $isCompleted);
                     setFlash('success', 'Catatan follow-up berhasil disimpan.');
                 } else {
                     setFlash('error', 'Gagal menyimpan catatan follow-up.');
@@ -94,28 +170,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 mysqli_stmt_close($stmt);
             }
         } elseif ($id > 0) {
-            if (!$isAdm) {
-                $stmtChk = mysqli_prepare(
-                    $conn,
-                    'SELECT f.user_id, l.sales_id
-                     FROM follow_ups f
-                     JOIN leads l ON f.lead_id = l.id
-                     WHERE f.id = ?
-                     LIMIT 1'
-                );
-                $canEdit = false;
-                if ($stmtChk) {
-                    mysqli_stmt_bind_param($stmtChk, 'i', $id);
-                    mysqli_stmt_execute($stmtChk);
-                    $rowChk = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtChk));
-                    mysqli_stmt_close($stmtChk);
-                    $canEdit = $rowChk && ((int) ($rowChk['user_id'] ?? 0) === $uid || (int) ($rowChk['sales_id'] ?? 0) === $uid);
+            $prevLeadId = 0;
+            $stmtChk = mysqli_prepare(
+                $conn,
+                'SELECT f.user_id, f.lead_id, l.sales_id
+                 FROM follow_ups f
+                 JOIN leads l ON f.lead_id = l.id
+                 WHERE f.id = ?
+                 LIMIT 1'
+            );
+            $canEdit = false;
+            if ($stmtChk) {
+                mysqli_stmt_bind_param($stmtChk, 'i', $id);
+                mysqli_stmt_execute($stmtChk);
+                $rowChk = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtChk));
+                mysqli_stmt_close($stmtChk);
+                if ($rowChk) {
+                    $prevLeadId = (int) ($rowChk['lead_id'] ?? 0);
+                    $canEdit = $isAdm || ((int) ($rowChk['user_id'] ?? 0) === $uid || (int) ($rowChk['sales_id'] ?? 0) === $uid);
                 }
+            }
 
-                if (!$canEdit) {
-                    setFlash('error', 'Anda tidak memiliki akses untuk mengubah log follow-up ini.');
-                    redirectPage('followup');
-                }
+            if (!$canEdit) {
+                setFlash('error', 'Anda tidak memiliki akses untuk mengubah log follow-up ini.');
+                redirectPage('followup');
             }
 
             $stmt = mysqli_prepare(
@@ -127,6 +205,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($stmt) {
                 mysqli_stmt_bind_param($stmt, 'issssii', $leadId, $channel, $summary, $followupDt, $nextFuDt, $isCompleted, $id);
                 if (mysqli_stmt_execute($stmt)) {
+                    $applyFollowUpState($conn, $leadId, $isCompleted);
+                    if ($prevLeadId > 0 && $prevLeadId !== $leadId) {
+                        $applyFollowUpState($conn, $prevLeadId, 1);
+                    }
                     setFlash('success', 'Catatan follow-up berhasil diperbarui.');
                 } else {
                     setFlash('error', 'Gagal memperbarui catatan follow-up.');
@@ -141,20 +223,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($act === 'toggle_done') {
         $id = (int) ($_POST['id'] ?? 0);
         if ($id > 0) {
-            $sqlToggle = $isAdm
-                ? 'UPDATE follow_ups SET is_completed = IF(is_completed = 1, 0, 1) WHERE id = ?'
-                : 'UPDATE follow_ups f JOIN leads l ON f.lead_id = l.id SET f.is_completed = IF(f.is_completed = 1, 0, 1) WHERE f.id = ? AND (f.user_id = ? OR l.sales_id = ?)';
-            $stmt = mysqli_prepare($conn, $sqlToggle);
-            if ($stmt) {
+            $sqlGet = $isAdm
+                ? 'SELECT id, lead_id, is_completed, next_followup_at FROM follow_ups WHERE id = ? LIMIT 1'
+                : 'SELECT f.id, f.lead_id, f.is_completed, f.next_followup_at FROM follow_ups f JOIN leads l ON f.lead_id = l.id WHERE f.id = ? AND (f.user_id = ? OR l.sales_id = ?) LIMIT 1';
+
+            $stmtGet = mysqli_prepare($conn, $sqlGet);
+            $fuRow = null;
+            if ($stmtGet) {
                 if ($isAdm) {
-                    mysqli_stmt_bind_param($stmt, 'i', $id);
+                    mysqli_stmt_bind_param($stmtGet, 'i', $id);
                 } else {
-                    mysqli_stmt_bind_param($stmt, 'iii', $id, $uid, $uid);
+                    mysqli_stmt_bind_param($stmtGet, 'iii', $id, $uid, $uid);
                 }
-                mysqli_stmt_execute($stmt);
-                $ok = mysqli_stmt_affected_rows($stmt) > 0;
-                mysqli_stmt_close($stmt);
-                setFlash($ok ? 'success' : 'error', $ok ? 'Status follow-up diperbarui.' : 'Data tidak ditemukan atau bukan milik Anda.');
+                mysqli_stmt_execute($stmtGet);
+                $fuRow = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtGet));
+                mysqli_stmt_close($stmtGet);
+            }
+
+            if ($fuRow) {
+                $targetLeadId = (int) ($fuRow['lead_id'] ?? 0);
+                $currDone     = (int) ($fuRow['is_completed'] ?? 0);
+                $newDone      = $currDone === 1 ? 0 : 1;
+
+                if ($newDone === 1) {
+                    $stmtUpd = mysqli_prepare($conn, 'UPDATE follow_ups SET is_completed = 1, next_followup_at = NULL WHERE id = ?');
+                    if ($stmtUpd) {
+                        mysqli_stmt_bind_param($stmtUpd, 'i', $id);
+                        mysqli_stmt_execute($stmtUpd);
+                        mysqli_stmt_close($stmtUpd);
+                    }
+                    $applyFollowUpState($conn, $targetLeadId, 1);
+                    setFlash('success', 'Follow-up ditandai selesai dan jadwal berikutnya dikosongkan.');
+                } else {
+                    $existingNext = trim((string) ($fuRow['next_followup_at'] ?? ''));
+                    $nextDt = $existingNext !== '' ? $existingNext : date('Y-m-d H:i:s', strtotime('+3 days'));
+
+                    $stmtUpd = mysqli_prepare($conn, 'UPDATE follow_ups SET is_completed = 0, next_followup_at = ? WHERE id = ?');
+                    if ($stmtUpd) {
+                        mysqli_stmt_bind_param($stmtUpd, 'si', $nextDt, $id);
+                        mysqli_stmt_execute($stmtUpd);
+                        mysqli_stmt_close($stmtUpd);
+                    }
+                    $applyFollowUpState($conn, $targetLeadId, 0);
+                    setFlash('success', 'Follow-up dibuka kembali, tahap penawaran diarahkan ke Nego Harga, dan jadwal berikutnya disiapkan.');
+                }
+            } else {
+                setFlash('error', 'Data tidak ditemukan atau bukan milik Anda.');
             }
         }
         redirectPage('followup');
@@ -318,22 +432,22 @@ if ($types === '') {
                         </div>
                     </div>
 
-                    <div class="action-row">
-                        <form method="POST" action="index.php?page=followup" style="display: inline;">
+                    <div class="action-row" style="flex-wrap: nowrap !important; gap: 6px;">
+                        <form method="POST" action="index.php?page=followup" style="display: inline-flex; margin: 0;">
                             <input type="hidden" name="action" value="toggle_done">
                             <input type="hidden" name="id" value="<?= (int) $fu['id'] ?>">
-                            <button type="submit" class="btn-ghost-sm">
+                            <button type="submit" class="btn-ghost-sm" style="flex-shrink: 0;">
                                 <i class="fa-solid <?= $done ? 'fa-rotate-left' : 'fa-check' ?>"></i>
                                 <?= $done ? 'Buka Lagi' : 'Tandai Selesai' ?>
                             </button>
                         </form>
-                        <button type="button" class="btn-ghost-sm" onclick='editFollowUpModal(<?= json_encode($fuModal, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'>
+                        <button type="button" class="btn-ghost-sm" style="flex-shrink: 0;" onclick='editFollowUpModal(<?= json_encode($fuModal, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'>
                             <i class="fa-solid fa-pen"></i> Edit
                         </button>
-                        <form method="POST" action="index.php?page=followup" style="display: inline;" onsubmit="return confirm('Hapus catatan follow-up ini?');">
+                        <form method="POST" action="index.php?page=followup" style="display: inline-flex; margin: 0;" onsubmit="return confirm('Hapus catatan follow-up ini?');">
                             <input type="hidden" name="action" value="delete">
                             <input type="hidden" name="id" value="<?= (int) $fu['id'] ?>">
-                            <button type="submit" class="btn-danger-sm">
+                            <button type="submit" class="btn-danger-sm" style="flex-shrink: 0;">
                                 <i class="fa-solid fa-trash"></i>
                             </button>
                         </form>
@@ -345,7 +459,7 @@ if ($types === '') {
                 <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: var(--text-muted); border-top: 1px solid var(--border-color); padding-top: 10px;">
                     <div class="action-row">
                         <span><i class="fa-regular fa-clock"></i> Dicatat: <?= e(tanggal_id($fu['followup_date'], false)) ?> <?= date('H:i', strtotime((string) $fu['followup_date'])) ?></span>
-                        <?php if (!empty($fu['next_followup_at'])): ?>
+                        <?php if (!$done && !empty($fu['next_followup_at'])): ?>
                             <span style="color: var(--accent-secondary-text); font-weight: 600;">
                                 <i class="fa-regular fa-calendar-check"></i> Jadwal Berikutnya: <?= e(tanggal_id($fu['next_followup_at'], false)) ?> <?= date('H:i', strtotime((string) $fu['next_followup_at'])) ?>
                             </span>
@@ -401,7 +515,7 @@ if ($types === '') {
                     </div>
                 </div>
 
-                <div class="form-group">
+                <div class="form-group" id="fuNextWrap">
                     <label class="form-label" for="fuNextDate">Jadwal Follow-up Berikutnya (Opsional)</label>
                     <input type="datetime-local" name="next_followup_at" id="fuNextDate" class="form-control mono">
                 </div>
@@ -413,7 +527,7 @@ if ($types === '') {
 
                 <div class="form-group">
                     <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-main); cursor: pointer;">
-                        <input type="checkbox" name="is_completed" id="fuCompleted" value="1">
+                        <input type="checkbox" name="is_completed" id="fuCompleted" value="1" onchange="syncNextFollowUpField()">
                         <span>Tandai follow-up ini sudah selesai</span>
                     </label>
                 </div>
@@ -434,6 +548,31 @@ if ($types === '') {
         return d.toISOString().slice(0, 16);
     }
 
+    function defaultNextInputValue() {
+        const d = new Date();
+        d.setDate(d.getDate() + 3);
+        d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+        return d.toISOString().slice(0, 16);
+    }
+
+    function syncNextFollowUpField() {
+        const doneCheckbox = document.getElementById('fuCompleted');
+        const nextWrap     = document.getElementById('fuNextWrap');
+        const nextInput    = document.getElementById('fuNextDate');
+
+        if (!doneCheckbox || !nextWrap || !nextInput) return;
+
+        if (doneCheckbox.checked) {
+            nextInput.value = '';
+            nextWrap.style.display = 'none';
+        } else {
+            nextWrap.style.display = '';
+            if (!nextInput.value) {
+                nextInput.value = defaultNextInputValue();
+            }
+        }
+    }
+
     function openFollowUpModal() {
         document.getElementById('followUpModalTitle').textContent = 'Catat Follow-up';
         document.getElementById('fuAction').value = 'create';
@@ -444,19 +583,22 @@ if ($types === '') {
         document.getElementById('fuNextDate').value = '';
         document.getElementById('fuSummary').value = '';
         document.getElementById('fuCompleted').checked = false;
+        syncNextFollowUpField();
         document.getElementById('followUpModal').classList.add('open');
     }
 
     function editFollowUpModal(item) {
+        const isDone = Number(item.is_completed) === 1;
         document.getElementById('followUpModalTitle').textContent = 'Edit Follow-up';
         document.getElementById('fuAction').value = 'update';
         document.getElementById('fuId').value = item.id;
         document.getElementById('fuLead').value = item.lead_id ? String(item.lead_id) : '';
         document.getElementById('fuChannel').value = item.channel || 'WhatsApp';
         document.getElementById('fuDate').value = item.followup_date_input || nowLocalInputValue();
-        document.getElementById('fuNextDate').value = item.next_followup_at_input || '';
+        document.getElementById('fuNextDate').value = isDone ? '' : (item.next_followup_at_input || '');
         document.getElementById('fuSummary').value = item.summary || '';
-        document.getElementById('fuCompleted').checked = Number(item.is_completed) === 1;
+        document.getElementById('fuCompleted').checked = isDone;
+        syncNextFollowUpField();
         document.getElementById('followUpModal').classList.add('open');
     }
 

@@ -85,6 +85,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $notesParam
                 );
                 if (mysqli_stmt_execute($stmt)) {
+                    $newContactId = (int) mysqli_insert_id($conn);
+
+                    if ($status === 'Inactive' && $newContactId > 0) {
+                        $stmtLeadIds = mysqli_prepare($conn, 'SELECT id FROM leads WHERE contact_id = ?');
+                        $leadIds = [];
+                        if ($stmtLeadIds) {
+                            mysqli_stmt_bind_param($stmtLeadIds, 'i', $newContactId);
+                            mysqli_stmt_execute($stmtLeadIds);
+                            $resL = mysqli_stmt_get_result($stmtLeadIds);
+                            while ($rL = mysqli_fetch_assoc($resL)) {
+                                $leadIds[] = (int) $rL['id'];
+                            }
+                            mysqli_stmt_close($stmtLeadIds);
+                        }
+
+                        $stmtUpdL = mysqli_prepare($conn, "UPDATE leads SET stage = 'Lost' WHERE contact_id = ?");
+                        if ($stmtUpdL) {
+                            mysqli_stmt_bind_param($stmtUpdL, 'i', $newContactId);
+                            mysqli_stmt_execute($stmtUpdL);
+                            mysqli_stmt_close($stmtUpdL);
+                        }
+
+                        foreach ($leadIds as $lid) {
+                            $stmtFu = mysqli_prepare($conn, 'UPDATE follow_ups SET is_completed = 1 WHERE lead_id = ?');
+                            if ($stmtFu) {
+                                mysqli_stmt_bind_param($stmtFu, 'i', $lid);
+                                mysqli_stmt_execute($stmtFu);
+                                mysqli_stmt_close($stmtFu);
+                            }
+                        }
+                    }
+
                     setFlash('success', 'Data mitra warung/instansi berhasil ditambahkan.');
                 } else {
                     setFlash('error', 'Gagal menambahkan data mitra.');
@@ -132,7 +164,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $id
                 );
                 if (mysqli_stmt_execute($stmt)) {
-                    setFlash('success', 'Data mitra berhasil diperbarui.');
+                    if ($status === 'Inactive') {
+                        $stmtLeadIds = mysqli_prepare($conn, 'SELECT id FROM leads WHERE contact_id = ?');
+                        $leadIds = [];
+                        if ($stmtLeadIds) {
+                            mysqli_stmt_bind_param($stmtLeadIds, 'i', $id);
+                            mysqli_stmt_execute($stmtLeadIds);
+                            $resL = mysqli_stmt_get_result($stmtLeadIds);
+                            while ($rL = mysqli_fetch_assoc($resL)) {
+                                $leadIds[] = (int) $rL['id'];
+                            }
+                            mysqli_stmt_close($stmtLeadIds);
+                        }
+
+                        $stmtUpdL = mysqli_prepare($conn, "UPDATE leads SET stage = 'Lost' WHERE contact_id = ?");
+                        if ($stmtUpdL) {
+                            mysqli_stmt_bind_param($stmtUpdL, 'i', $id);
+                            mysqli_stmt_execute($stmtUpdL);
+                            mysqli_stmt_close($stmtUpdL);
+                        }
+
+                        foreach ($leadIds as $lid) {
+                            $stmtFu = mysqli_prepare($conn, 'UPDATE follow_ups SET is_completed = 1 WHERE lead_id = ?');
+                            if ($stmtFu) {
+                                mysqli_stmt_bind_param($stmtFu, 'i', $lid);
+                                mysqli_stmt_execute($stmtFu);
+                                mysqli_stmt_close($stmtFu);
+                            }
+                        }
+                    }
+
+                    setFlash(
+                        'success',
+                        $status === 'Inactive'
+                            ? 'Data mitra diperbarui menjadi Nonaktif dan seluruh kontrak terkait diubah ke Lost.'
+                            : 'Data mitra berhasil diperbarui.'
+                    );
                 } else {
                     setFlash('error', 'Gagal memperbarui data mitra.');
                 }
@@ -298,7 +365,7 @@ $badgeMap = [
                 <th>Kota</th>
                 <th>Status</th>
                 <th>Sales PIC</th>
-                <th style="text-align: right;">Aksi</th>
+                <th style="text-align: right; white-space: nowrap;">Aksi</th>
             </tr>
         </thead>
         <tbody>
@@ -328,15 +395,15 @@ $badgeMap = [
                             </span>
                         </td>
                         <td><?= e($c['sales_name'] ?: 'Belum di-assign') ?></td>
-                        <td style="text-align: right;">
-                            <div class="action-row" style="justify-content: flex-end;">
-                                <button type="button" class="btn-ghost-sm" onclick='editContactModal(<?= json_encode($c, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'>
+                        <td style="text-align: right; white-space: nowrap;">
+                            <div class="action-row" style="justify-content: flex-end; flex-wrap: nowrap !important; gap: 6px;">
+                                <button type="button" class="btn-ghost-sm" style="flex-shrink: 0;" onclick='editContactModal(<?= json_encode($c, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'>
                                     <i class="fa-solid fa-pen"></i> Edit
                                 </button>
-                                <form method="POST" action="index.php?page=contacts" style="display: inline;" onsubmit="return confirm('Hapus data mitra ini?');">
+                                <form method="POST" action="index.php?page=contacts" style="display: inline-flex; flex-shrink: 0; margin: 0;" onsubmit="return confirm('Hapus data mitra ini?');">
                                     <input type="hidden" name="action" value="delete">
                                     <input type="hidden" name="id" value="<?= (int) $c['id'] ?>">
-                                    <button type="submit" class="btn-danger-sm">
+                                    <button type="submit" class="btn-danger-sm" style="flex-shrink: 0;">
                                         <i class="fa-solid fa-trash"></i>
                                     </button>
                                 </form>
